@@ -395,8 +395,341 @@ def tp_level_transition(_) -> None:
     teleport_next("LevelTravelStation")
 
 
+# --- Damage multiplier -------------------------------------------------------
+# pyunrealsdk doesn't reliably let a hook rewrite TakeDamage's args, so instead of changing the
+# incoming number we measure the health the hit removed and remove extra to match the multiplier.
+# ponytail: health-delta only; shield damage isn't amplified (shields strip fast anyway).
+damage_mult = SliderOption(
+    "Damage Multiplier (%)", 100, 100, 300, step=25,
+    description="Scales the damage you deal to enemies. 100 = normal, 200 = x2, 300 = x3.",
+)
+hp_before: dict[str, float] = {}  # target -> health right before the hit we're amplifying
+
+
+@hook("WillowGame.WillowAIPawn:TakeDamage")
+@hook("WillowGame.WillowVehicle:TakeDamage")
+def damage_pre(obj, args, _ret, _func):
+    if damage_mult.value <= 100:
+        return
+    pc = get_pc(possibly_loading=True)
+    instigator = args.InstigatedBy
+    if pc is None or instigator != pc or ENGINE.GetCurrentWorldInfo().Game.IsFriendlyFire(obj, instigator.Pawn):
+        return
+    hp_before[str(obj)] = obj.GetHealth()
+
+
+@hook("WillowGame.WillowAIPawn:TakeDamage", Type.POST_UNCONDITIONAL)
+@hook("WillowGame.WillowVehicle:TakeDamage", Type.POST_UNCONDITIONAL)
+def damage_post(obj, _args, _ret, _func):
+    before = hp_before.pop(str(obj), None)
+    if before is None:
+        return
+    now = obj.GetHealth()
+    dealt = before - now
+    if dealt <= 0:  # landed on shield only, missed, or healed
+        return
+    obj.SetHealth(max(0.0, now - dealt * (damage_mult.value / 100 - 1)))
+
+
+# --- Always crit -------------------------------------------------------------
+# A crit is the victim's call: when a shot lands, the game checks the hit bone's HitRegion and,
+# if that region's bCriticalHit is set, applies the real crit (yellow number + on-crit skill
+# procs). So "always crit" turns bCriticalHit on for every hit region. The flag name and the
+# GD_*.HitRegions.HitRegion_* layout come from the "Saturn Crit Spots" BLCM mod. New regions
+# load per map, so we re-apply on a throttled tick.
+# ponytail: flips every hit region, players' included if any exist; if enemies start critting
+# you, we'd filter those, but player crit regions generally aren't a thing.
+# Guessed class names all failed in game (2026-12-09), so instead we find every class whose
+# default object has a bCriticalHit property (classes all load at startup), once, and flip
+# every instance of those.
+crit_classes: list[str] | None = None  # found on first use
+crit_regions: dict[str, bool] = {}  # region -> original bCriticalHit, for revert
+crit_ticks = 0
+
+always_crit = BoolOption(
+    "Always Crit", False,
+    description="Turns every hit region into a crit spot, so every hit is a real critical.",
+)
+
+
+def discover_crit_classes() -> list[str]:
+    """Names of every class whose default object carries a bCriticalHit property."""
+    found = []
+    for cls in unrealsdk.find_all("Class", exact=False):
+        try:
+            cdo = cls.ClassDefaultObject
+            if cdo is not None and hasattr(cdo, "bCriticalHit"):
+                found.append(str(cls.Name))
+        except Exception:
+            continue
+    return found
+
+
+def find_crit_regions() -> list:
+    """Every live object of a class that has bCriticalHit (class defaults skipped)."""
+    global crit_classes
+    if crit_classes is None:
+        crit_classes = discover_crit_classes()
+        unrealsdk.logging.info(f"[Trainer] classes with bCriticalHit: {crit_classes or 'none'}")
+    regions = []
+    for name in crit_classes:
+        try:
+            regions += [r for r in unrealsdk.find_all(name, exact=False) if not str(r.Name).startswith("Default__")]
+        except Exception as ex:
+            unrealsdk.logging.warning(f"[Trainer] could not list {name}: {ex!r}")
+    return regions
+
+
+def apply_always_crit(on: bool) -> int:
+    count = 0
+    for region in find_crit_regions():
+        key = str(region)
+        if on:
+            crit_regions.setdefault(key, region.bCriticalHit)
+            region.bCriticalHit = True
+            count += 1
+        elif key in crit_regions:
+            region.bCriticalHit = crit_regions.pop(key)
+    return count
+
+
+def on_crit_change(_opt, new_value: bool) -> None:
+    count = apply_always_crit(new_value)
+    if new_value:
+        hud(f"Always Crit: {count} crit regions" if count else "Always Crit: no regions yet (auto-logging)")
+
+
+always_crit.set_on_change(on_crit_change)
+crit_diagnosed = False
+
+
+def log_crit_diagnosis() -> None:
+    """Dump hit-region class names to unrealsdk.log so the right class can be wired in offline."""
+    log = unrealsdk.logging
+    log.info("[Trainer] --- crit region diagnosis ---")
+    classes = discover_crit_classes()
+    log.info(f"[Trainer] classes with bCriticalHit: {classes or 'none'}")
+    for name in classes:
+        objs = [o for o in unrealsdk.find_all(name, exact=False) if not str(o.Name).startswith("Default__")]
+        log.info(f"[Trainer] {name}: {len(objs)} live objects, e.g. {[str(o) for o in objs[:3]]}")
+    # If no class has the flag as a property, it lives in a struct; list likely-named classes.
+    if not classes:
+        named = sorted(
+            str(c.Name) for c in unrealsdk.find_all("Class", exact=False)
+            if any(w in str(c.Name).lower() for w in ("hitregion", "critical", "bodypart", "hitzone"))
+        )
+        log.info(f"[Trainer] classes named like hit regions: {named or 'none'}")
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def crit_tick(_pc, _args, _ret, _func) -> None:
+    global crit_ticks, crit_diagnosed
+    if not always_crit.value:
+        return
+    crit_ticks += 1
+    if crit_ticks % 120 != 0:  # ~2s at 60fps
+        return
+    if apply_always_crit(True) == 0 and not crit_diagnosed:
+        crit_diagnosed = True  # once per session: find the real class and log it for me to read
+        log_crit_diagnosis()
+
+
+hit_stats = [0, 0]  # [hits, crits] while Always Crit is on, for the log
+
+
+@hook("WillowGame.WillowAIPawn:TakeDamage", Type.POST)
+def crit_log_hit(obj, args, _ret, _func) -> None:
+    # Debug: crit rate by the game's own crit flag, to unrealsdk.log, one line per 50 hits
+    # (plus any non-crit hit, with the enemy class, since those are the interesting ones).
+    if not always_crit.value or args.InstigatedBy != get_pc(possibly_loading=True):
+        return
+    crit = bool(getattr(obj, "bWasLastDamageACriticalHit", False))
+    hit_stats[0] += 1
+    hit_stats[1] += crit
+    if not crit or hit_stats[0] % 50 == 0:
+        unrealsdk.logging.info(
+            f"[Trainer] hit {obj.Class.Name} crit={crit} ({hit_stats[1]}/{hit_stats[0]} crits so far)"
+        )
+
+
+
+
+# --- Hold to fire ------------------------------------------------------------
+# Semi-auto guns (most pistols) fire once per click. Our guess (not confirmed in game yet):
+# WillowWeapon.AutomaticBurstCount is the shots-per-trigger-pull, and 0 means "keep firing
+# while held". Each gun's original value is logged once, so unrealsdk.log shows whether
+# full-auto guns really read 0; a gun without the property logs its burst/auto-like property
+# names instead.
+hold_to_fire = BoolOption(
+    "Hold to Fire", False, description="Semi-auto guns keep firing while you hold the trigger."
+)
+BURST_FIELD = "AutomaticBurstCount"
+auto_guns: dict[str, tuple[WeakPointer, int]] = {}  # gun -> (gun, original value)
+guns_logged: set[str] = set()
+
+
+def log_gun(gun) -> None:
+    key = str(gun)
+    if key in guns_logged:
+        return
+    guns_logged.add(key)
+    if hasattr(gun, BURST_FIELD):
+        unrealsdk.logging.info(f"[Trainer] gun {gun.Name}: {BURST_FIELD}={getattr(gun, BURST_FIELD)}")
+        return
+    try:
+        names = [str(p.Name) for p in gun.Class._properties()
+                 if any(w in str(p.Name).lower() for w in ("burst", "auto", "semi", "firemode"))]
+    except Exception as ex:
+        names = [repr(ex)]
+    unrealsdk.logging.info(f"[Trainer] gun {gun.Name} has no {BURST_FIELD}; similar: {names}")
+
+
+def restore_guns() -> None:
+    for gun_ptr, original in auto_guns.values():
+        if (gun := gun_ptr()) is not None:
+            setattr(gun, BURST_FIELD, original)
+    auto_guns.clear()
+
+
+hold_to_fire.set_on_change(lambda _opt, on: None if on else restore_guns())
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def hold_to_fire_tick(pc, _args, _ret, _func) -> None:
+    if not hold_to_fire.value or pc.Pawn is None:
+        return
+    gun = pc.Pawn.Weapon
+    if gun is None:
+        return
+    log_gun(gun)
+    if not hasattr(gun, BURST_FIELD):
+        return
+    key = str(gun)
+    if key not in auto_guns:
+        auto_guns[key] = (WeakPointer(gun), getattr(gun, BURST_FIELD))
+    if getattr(gun, BURST_FIELD) != 0:
+        setattr(gun, BURST_FIELD, 0)
+
+
+# --- Backpack size -----------------------------------------------------------
+# The backpack's slot count is the inventory manager's InventorySlotMax_Misc (what SDUs raise).
+# Not yet confirmed in game: the original value is logged once, or similar-named properties if
+# this one doesn't exist. Re-applied every ~second because SDUs/loading can recompute it.
+# ponytail: turning it back off with more items than the normal size is left to the game; it
+# keeps them, you just can't pick up more until you're under the limit.
+backpack_slots = SliderOption(
+    "Backpack Slots", 0, 0, 200, step=10,
+    description="Backpack size. 0 = the game's normal size.",
+)
+BACKPACK_FIELD = "InventorySlotMax_Misc"
+backpack_original: dict[str, int] = {}  # inventory manager -> its size before we touched it
+backpack_ticks = 0
+backpack_logged = False
+
+
+def restore_backpack() -> None:
+    pc = get_pc(possibly_loading=True)
+    inv = pc.GetPawnInventoryManager() if pc is not None and pc.Pawn is not None else None
+    if inv is not None and (orig := backpack_original.get(str(inv))) is not None:
+        setattr(inv, BACKPACK_FIELD, orig)
+    backpack_original.clear()
+
+
+backpack_slots.set_on_change(lambda _opt, value: restore_backpack() if value == 0 else None)
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def backpack_tick(pc, _args, _ret, _func) -> None:
+    global backpack_ticks, backpack_logged
+    if backpack_slots.value == 0 or pc.Pawn is None:
+        return
+    backpack_ticks += 1
+    if backpack_ticks % 60:
+        return
+    inv = pc.GetPawnInventoryManager()
+    if inv is None:
+        return
+    if not hasattr(inv, BACKPACK_FIELD):
+        if not backpack_logged:
+            backpack_logged = True
+            try:
+                names = [str(p.Name) for p in inv.Class._properties()
+                         if any(w in str(p.Name).lower() for w in ("slot", "max", "backpack"))]
+            except Exception as ex:
+                names = [repr(ex)]
+            unrealsdk.logging.warning(f"[Trainer] no {BACKPACK_FIELD} on {inv.Class.Name}; similar: {names}")
+        return
+    key = str(inv)
+    if key not in backpack_original:
+        backpack_original[key] = getattr(inv, BACKPACK_FIELD)
+        unrealsdk.logging.info(f"[Trainer] backpack {BACKPACK_FIELD} was {backpack_original[key]}, now {backpack_slots.value}")
+    if getattr(inv, BACKPACK_FIELD) != backpack_slots.value:
+        setattr(inv, BACKPACK_FIELD, backpack_slots.value)
+
+
+# --- Run speed / jump height -------------------------------------------------
+# Multiply the pawn's own speed/jump off a baseline captured before we touch it, re-applied
+# every tick because the game keeps resetting these. ponytail: baseline captured once per
+# pawn; speed from gear/skills gained after capture is ignored until the next map or pawn.
+run_speed = SliderOption(
+    "Run Speed (%)", 100, 100, 300, step=25,
+    description="Movement speed. 100 = normal, 200 = x2, 300 = x3.",
+)
+jump_height = SliderOption(
+    "Jump Height (%)", 100, 100, 300, step=25,
+    description="Jump power. 100 = normal, 200 = x2, 300 = x3.",
+)
+MOVE_FIELDS = ("GroundSpeed", "AirSpeed", "JumpZ")
+move_base: dict[str, tuple[float, ...]] = {}  # pawn -> original (ground, air, jump)
+move_warned = False
+
+
+def read_move(pawn) -> tuple[float, ...]:
+    return tuple(getattr(pawn, f, 0.0) for f in MOVE_FIELDS)
+
+
+def write_move(pawn, values) -> None:
+    global move_warned
+    try:
+        for field, value in zip(MOVE_FIELDS, values):
+            if value and hasattr(pawn, field):  # skip fields the pawn doesn't expose
+                setattr(pawn, field, value)
+    except Exception as ex:
+        if not move_warned:  # once, not every frame
+            move_warned = True
+            unrealsdk.logging.warning(f"[Trainer] could not set movement: {ex!r}")
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def movement_tick(pc, _args, _ret, _func) -> None:
+    pawn = pc.Pawn
+    if pawn is None:
+        return
+    key = str(pawn)
+    speed_f, jump_f = run_speed.value / 100, jump_height.value / 100
+    if speed_f == 1 and jump_f == 1:
+        base = move_base.pop(key, None)
+        if base is not None:  # just switched off: hand the pawn its real values back
+            write_move(pawn, base)
+        return
+    base = move_base.get(key)
+    if base is None:
+        base = move_base[key] = read_move(pawn)
+    write_move(pawn, (base[0] * speed_f, base[1] * speed_f, base[2] * jump_f))
+
+
+def restore_movement() -> None:
+    pc = get_pc(possibly_loading=True)
+    pawn = pc.Pawn if pc is not None else None
+    if pawn is not None and (base := move_base.get(str(pawn))) is not None:
+        write_move(pawn, base)
+    move_base.clear()
+
+
 # --- Mod ---------------------------------------------------------------------
 def on_enable() -> None:
+    if always_crit.value:
+        apply_always_crit(True)
     try:
         apply_allegiance()
     except Exception as ex:
@@ -405,6 +738,10 @@ def on_enable() -> None:
 
 def on_disable() -> None:
     restore_pools()
+    restore_movement()
+    restore_guns()
+    restore_backpack()
+    apply_always_crit(False)
     try:
         apply_allegiance(value=OFF)
     except Exception as ex:
@@ -413,13 +750,15 @@ def on_disable() -> None:
 
 build_mod(
     name="Trainer",
-    description="Offline cheats: god mode, infinite ammo, no reload, instant cooldown, one-shot kills, "
-    "free shops, passive enemies, ghost mode and more.",
+    description="Offline cheats: god mode, infinite ammo, no reload, damage multiplier, always crit, "
+    "run/jump boost, instant cooldown, one-shot kills, free shops, passive enemies, ghost mode and more.",
     auto_enable=True,  # safe: every cheat defaults to Off
     options=[
         GroupedOption("Cheats", [
-            god_mode, infinite_ammo, no_recoil, no_spread, instant_cooldown, one_shot, free_shops, passive_enemies,
+            god_mode, infinite_ammo, no_recoil, no_spread, instant_cooldown,
+            damage_mult, always_crit, hold_to_fire, backpack_slots, one_shot, free_shops, passive_enemies,
         ]),
+        GroupedOption("Movement", [run_speed, jump_height]),
         GroupedOption("Ghost", [toggle_ghost, ghost_speed]),
         GroupedOption("Actions", [
             kill_all, level_up, add_op_level, revive_self, reset_shops, suicide,
