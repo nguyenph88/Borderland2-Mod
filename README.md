@@ -25,7 +25,10 @@ Personal quality-of-life mods for Borderlands 2, written in Python for the commu
 > Loot Luck extra rolls, Loot Luck rarity weights applying (97 pools, 28 enemy drop lists),
 > Damage Multiplier, Run Speed and Jump Height. Not yet confirmed in game: the actual rarity mix
 > of drops (24 early-game drops were all white/green before the level-gate change), Loot Luck's
-> level-gate lowering, Trainer's Backpack Slots, and Auto Pickup's Minimum Rarity.
+> level-gate lowering, Trainer's Backpack Slots, Auto Pickup's Minimum Rarity, level-relative
+> filter and junk/treasure container split. Treasure Radar's chest markers, labels and toggle
+> key work in game (2026-12-09); its height hint, weapon-chest option and drop/vault markers are
+> not confirmed yet.
 >
 > Debug output from every mod goes to `<game>\Binaries\Win32\Plugins\unrealsdk.log`.
 
@@ -37,9 +40,11 @@ Settings in **Mods > Auto Pickup**:
 | Option | What it does |
 |---|---|
 | Range (%) | Pickup and container range, as a percent of the normal "press E" distance |
-| Auto-open Containers | Opens chests, ammo boxes, lockers, etc. in range, like pressing E |
+| Auto-open Junk Containers | Opens ammo boxes, coolers, safes, lockers, dumpsters, piles… in range, like pressing E (on) |
+| Auto-open Weapon Chests | The plain long weapon chests (Bandit, Dahl, Hyperion) (on) |
+| Auto-open Treasure Chests | Also opens the other chests: red, pirate, Hyperion… (off, so you can find them; see Treasure Radar). The Golden Chest is never opened, since it spends Golden Keys |
 | Pick Up | Toggles for money & eridium, ammo & health, weapons, shields, grenade mods, relics, class mods, skins & other |
-| Minimum Gear Level | Skips gear below this level (0 = any) |
+| Max Levels Below Me | Leaves gear more than this many levels below your character; follows your level (80 = any level) |
 | Minimum Rarity | Any / Green+ / Blue+ / Purple+ / Orange only. Read from the item's balance name; named uniques are always picked up |
 | Weapon Elements | Which weapon elements to pick up (non-elemental, fire, shock, corrosive, slag, explosive) |
 
@@ -47,9 +52,34 @@ Successful pickups are logged as `[AutoPickup] picked ...` (with the balance nam
 rarity), and gear left for its rarity as `[AutoPickup] left (rarity) ...`.
 The rarity rule has a quick check outside the game: `python tests/test_rarity.py`.
 
+**Treasure chest or junk?** A loot container is any interactive object with a loot balance. It
+counts as a treasure chest when its definition name has "Chest" or "Epic" in it, unless it also
+has "Ammo" or "Cash" (the DLCs' ammo/cash chests are junk boxes). This matches how the game files
+them (`ChestGrades` vs `LootableGrades` in `GD_Balance_Treasure`), DLCs included.
+`python tests/test_containers.py` checks the rule against real names and that Auto Pickup and
+Treasure Radar agree.
+
+### Treasure Radar (`treasure_radar/`)
+
+Markers through walls, with name and distance. It only reads and draws, never opens or picks up
+anything. **Numpad 1** (rebindable) shows/hides it. Settings in **Mods > Treasure Radar**:
+
+| Option | What it does |
+|---|---|
+| Mark Treasure Chests | Unopened chests: red chest in red, Golden Chest gold, others blue. The marker goes once it's opened |
+| Mark Weapon Chests | The plain weapon chests, in white (off) |
+| Mark Drops | Off / Purple+ / Legendary: gear on the ground, until picked up. A legendary also shows a message once, in case your backpack is full |
+| Mark Vault Symbols | The hidden Cult of the Vault symbols |
+| Max Distance (m) | 0 = whole map; ~50 = only hints when you're close |
+| Show Height | Adds "up 12m" / "down 8m" when the target is a storey or more above or below you |
+
+Markers are placed with the radar's own world-to-screen math (`Canvas.Project` doesn't work at
+this point of the frame), checked by `python tests/test_radar_projection.py`.
+
 ### Trainer (`trainer/`)
 
-Offline cheats, all set from **Mods > Trainer** (no hotkeys). Everything starts Off.
+Offline cheats, all set from **Mods > Trainer**; **Numpad 2** (rebindable) toggles ghost mode.
+Everything starts Off.
 Money, XP, levels and items gained while cheating are saved permanently, so back up your saves first.
 
 | Option | What it does |
@@ -67,7 +97,7 @@ Money, XP, levels and items gained while cheating are saved permanently, so back
 | Free Shops | Vendors, buyback, shop reset and Black Market cost nothing |
 | Passive Enemies | Off / Neutral (ignore you until attacked) / Friendly |
 | Run Speed / Jump Height | Movement and jump multipliers: 100% = normal, up to 300% = x3 |
-| Ghost | Toggle fly/noclip mode, plus flying speed |
+| Ghost | Toggle fly/noclip mode (button or Numpad 2), plus flying speed |
 | Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit |
 
 Rewritten from [Apple's Borderlands Cheats](https://github.com/apple1417/willow2-sdk-mods) by apple1417.
@@ -102,6 +132,7 @@ The extra-roll hook is the one used by [DropChanceMultiplier](https://github.com
    New-Item -ItemType Junction -Path "<game>\sdk_mods\auto_pickup" -Target "<this repo>\auto_pickup"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\trainer" -Target "<this repo>\trainer"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\loot_luck" -Target "<this repo>\loot_luck"
+   New-Item -ItemType Junction -Path "<game>\sdk_mods\treasure_radar" -Target "<this repo>\treasure_radar"
    ```
 3. Start the game. **Mods** appears on the main menu.
 

@@ -8,7 +8,7 @@ from mods_base import BoolOption, GroupedOption, SliderOption, SpinnerOption, bu
 from unrealsdk import logging
 from unrealsdk.hooks import Block, Type
 
-__version__ = "1.1"
+__version__ = "1.2"
 __author__ = "Peter Nguyen"
 
 # PlayerTick runs every frame; scanning every 15th frame is ~4x a second at 60 fps.
@@ -20,9 +20,17 @@ range_percent = SliderOption(
     description="Pickup range as a percent of the normal 'press E' distance.",
 )
 
-open_chests = BoolOption(
-    "Auto-open Containers", True,
-    description="Opens chests, ammo boxes, lockers, etc. within range, like pressing E.",
+open_junk = BoolOption(
+    "Auto-open Junk Containers", True,
+    description="Opens ammo boxes, coolers, safes, lockers, dumpsters, piles... within range, like pressing E.",
+)
+open_weapon_chests = BoolOption(
+    "Auto-open Weapon Chests", True, description="The plain long weapon chests (Bandit, Dahl, Hyperion)."
+)
+open_treasure = BoolOption(
+    "Auto-open Treasure Chests", False,
+    description="Also opens the other chests (red, pirate, Hyperion...). Off = they're yours to find "
+                "(Treasure Radar marks them). The Golden Chest is never opened: it costs keys.",
 )
 
 pick_money = BoolOption("Money & Eridium", True)
@@ -36,9 +44,10 @@ pick_other = BoolOption(
     "Skins & Other", True, description="Heads/skins, mission items and anything not listed above."
 )
 
-min_level = SliderOption(
-    "Minimum Gear Level", 0, 0, 80,
-    description="Skip gear below this level. 0 = any level. Not applied to money/ammo/skins.",
+levels_below = SliderOption(
+    "Max Levels Below Me", 80, 0, 80,
+    description="Leave gear more than this many levels below your character on the ground. "
+                "Follows your level as you play. 80 = keep any level. Not applied to money/ammo/skins.",
 )
 
 RARITIES = ["Any", "Green+", "Blue+", "Purple+", "Orange only"]
@@ -56,12 +65,14 @@ el_explosive = BoolOption("Explosive", True)
 
 OPTIONS = [
     range_percent,
-    open_chests,
+    open_junk,
+    open_weapon_chests,
+    open_treasure,
     GroupedOption("Pick Up", [
         pick_money, pick_ammo, pick_weapons, pick_shields,
         pick_grenades, pick_relics, pick_class_mods, pick_other,
     ]),
-    min_level,
+    levels_below,
     min_rarity,
     GroupedOption("Weapon Elements", [
         el_none, el_fire, el_shock, el_corrosive, el_slag, el_explosive,
@@ -128,6 +139,9 @@ def rank_from_name(name: str) -> int:
     return UNIQUE if (not name or re.search(r"_\d_", name)) else 0
 
 
+my_level = 0  # character level, read each scan
+
+
 def wanted(item) -> bool:
     cls = item.Class.Name
     if "Customization" in cls or "Mission" in cls:
@@ -146,7 +160,7 @@ def wanted(item) -> bool:
     if not gear.value:
         return False
     level = getattr(item.DefinitionData, "GameStage", 0) or 0
-    if level and level < min_level.value:
+    if level and my_level and level < my_level - levels_below.value:
         return False
     if rarity_rank(item) < RARITIES.index(min_rarity.value):
         key = str(item)
@@ -189,16 +203,34 @@ def remember_owned(pc) -> None:
 
 
 # --- Containers --------------------------------------------------------------
-# Loot containers all live in this package; doors, switches, vendors etc. don't.
-TREASURE_PREFIX = "gd_balance_treasure.interactiveobjects."
 opened: set[str] = set()  # objects already used this map, so each is opened once
-seen_other: set[str] = set()  # non-treasure definitions already logged
+seen_other: set[str] = set()  # non-container definitions already logged
 tried: set[str] = set()  # pickups already logged as "trying"
+
+
+# Same rule as treasure_radar's (tests/test_containers.py keeps the two copies in step).
+# The game files real chests under ChestGrades (TreasureChest, DahlEpic = red chest, *WeaponChest,
+# BanditChest, HyperionChest) and junk under LootableGrades; the DLCs follow the same naming
+# (PirateChest_Epic, NastChest_Epic), except their AmmoChest/CashChest, which are junk boxes.
+def is_treasure(name: str) -> bool:
+    n = name.lower()
+    return ("chest" in n or "epic" in n) and "ammo" not in n and "cash" not in n
+
+
+def is_weapon_chest(name: str) -> bool:
+    return "weaponchest" in name.lower()
+
+
+def is_loot_container(io) -> bool:
+    # Every container scanned 2026-12-09 had a loot balance and a Loot list; barrels, vault
+    # symbols, levers had neither. Works for DLC containers, whose packages are named otherwise.
+    return io.BalanceDefinitionState.BalanceDefinition is not None or len(io.Loot) > 0
 
 
 def open_containers(pc, me, max_dist) -> bool:
     """Opens containers in range. True if any was opened this call."""
     any_opened = False
+    # exact class: vending machines and elevator buttons are subclasses
     for io in unrealsdk.find_all("WillowInteractiveObject"):
         try:
             definition = io.InteractiveObjectDefinition
@@ -211,10 +243,19 @@ def open_containers(pc, me, max_dist) -> bool:
             if key in opened:
                 continue
             path = str(definition)
-            if TREASURE_PREFIX not in path.lower():
+            if not is_loot_container(io):
                 if path not in seen_other:  # logged once, to spot containers we miss
                     seen_other.add(path)
                     logging.info(f"[AutoPickup] not a container: {path}")
+                continue
+            name = str(definition.Name)
+            if "golden" in name.lower():  # the Golden Chest spends Golden Keys: never
+                continue
+            if is_weapon_chest(name):
+                allowed = open_weapon_chests.value
+            else:
+                allowed = open_treasure.value if is_treasure(name) else open_junk.value
+            if not allowed:
                 continue
             opened.add(key)
             any_opened = True
@@ -229,7 +270,7 @@ def open_containers(pc, me, max_dist) -> bool:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def player_tick(pc, _args, _ret, _func) -> None:
-    global ticks_left, picking_up, scans
+    global ticks_left, picking_up, scans, my_level
     ticks_left -= 1
     if ticks_left > 0:
         return
@@ -241,6 +282,7 @@ def player_tick(pc, _args, _ret, _func) -> None:
         tried.clear()
         return
 
+    my_level = getattr(pc.PlayerReplicationInfo, "ExpLevel", 0) or 0
     try:
         remember_owned(pc)
     except Exception as ex:
@@ -249,7 +291,7 @@ def player_tick(pc, _args, _ret, _func) -> None:
     me = pc.CalcViewActorLocation
 
     scans += 1
-    if open_chests.value and scans % 4 == 0:  # find_all walks every object; ~1x a second
+    if (open_junk.value or open_weapon_chests.value or open_treasure.value) and scans % 4 == 0:  # find_all walks every object; ~1x a second
         if open_containers(pc, me, max_dist):
             return  # let the loot finish spawning; the next scan picks it up
 
