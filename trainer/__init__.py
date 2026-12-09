@@ -1,4 +1,4 @@
-"""Trainer: offline cheats, all controlled from Mods > Trainer (no hotkeys).
+"""Trainer: offline cheats, controlled from Mods > Trainer (Numpad 2 toggles ghost mode).
 
 Rewritten from apple1417's "Apple's Borderlands Cheats"
 (github.com/apple1417/willow2-sdk-mods), used as a reference for which game
@@ -20,6 +20,7 @@ from mods_base import (
     build_mod,
     get_pc,
     hook,
+    keybind,
 )
 from ui_utils import show_hud_message
 from unrealsdk.hooks import Block, Type, prevent_hooking_direct_calls
@@ -289,7 +290,8 @@ ghost_speed = SliderOption(
 ).set_on_change(set_ghost_speed)
 
 
-@ButtonOption("Toggle Ghost Mode", description="Fly through walls. Press again to land where you are.")
+@ButtonOption("Toggle Ghost Mode", description="Fly through walls (noclip). Press again to land where "
+                                               "you are. Also on Numpad 2.")
 def toggle_ghost(_) -> None:
     pc = get_pc()
     body = ghost_body()
@@ -304,6 +306,11 @@ def toggle_ghost(_) -> None:
         pc.Possess(body, True)
         ghost_body.replace(None)
         hud("Ghost mode OFF")
+
+
+@keybind("Toggle Ghost Mode", "NumPadTwo")  # Unreal's name for numpad 2
+def ghost_key() -> None:
+    toggle_ghost.on_press(toggle_ghost)  # toggle_ghost is the ButtonOption; its action is on_press
 
 
 # --- One-off actions ---------------------------------------------------------
@@ -496,92 +503,30 @@ def apply_always_crit(on: bool) -> int:
 def on_crit_change(_opt, new_value: bool) -> None:
     count = apply_always_crit(new_value)
     if new_value:
-        hud(f"Always Crit: {count} crit regions" if count else "Always Crit: no regions yet (auto-logging)")
+        hud(f"Always Crit: {count} crit regions" if count else "Always Crit: no regions yet")
 
 
 always_crit.set_on_change(on_crit_change)
-crit_diagnosed = False
-
-
-def log_crit_diagnosis() -> None:
-    """Dump hit-region class names to unrealsdk.log so the right class can be wired in offline."""
-    log = unrealsdk.logging
-    log.info("[Trainer] --- crit region diagnosis ---")
-    classes = discover_crit_classes()
-    log.info(f"[Trainer] classes with bCriticalHit: {classes or 'none'}")
-    for name in classes:
-        objs = [o for o in unrealsdk.find_all(name, exact=False) if not str(o.Name).startswith("Default__")]
-        log.info(f"[Trainer] {name}: {len(objs)} live objects, e.g. {[str(o) for o in objs[:3]]}")
-    # If no class has the flag as a property, it lives in a struct; list likely-named classes.
-    if not classes:
-        named = sorted(
-            str(c.Name) for c in unrealsdk.find_all("Class", exact=False)
-            if any(w in str(c.Name).lower() for w in ("hitregion", "critical", "bodypart", "hitzone"))
-        )
-        log.info(f"[Trainer] classes named like hit regions: {named or 'none'}")
 
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def crit_tick(_pc, _args, _ret, _func) -> None:
-    global crit_ticks, crit_diagnosed
+    global crit_ticks
     if not always_crit.value:
         return
     crit_ticks += 1
-    if crit_ticks % 120 != 0:  # ~2s at 60fps
-        return
-    if apply_always_crit(True) == 0 and not crit_diagnosed:
-        crit_diagnosed = True  # once per session: find the real class and log it for me to read
-        log_crit_diagnosis()
-
-
-hit_stats = [0, 0]  # [hits, crits] while Always Crit is on, for the log
-
-
-@hook("WillowGame.WillowAIPawn:TakeDamage", Type.POST)
-def crit_log_hit(obj, args, _ret, _func) -> None:
-    # Debug: crit rate by the game's own crit flag, to unrealsdk.log, one line per 50 hits
-    # (plus any non-crit hit, with the enemy class, since those are the interesting ones).
-    if not always_crit.value or args.InstigatedBy != get_pc(possibly_loading=True):
-        return
-    crit = bool(getattr(obj, "bWasLastDamageACriticalHit", False))
-    hit_stats[0] += 1
-    hit_stats[1] += crit
-    if not crit or hit_stats[0] % 50 == 0:
-        unrealsdk.logging.info(
-            f"[Trainer] hit {obj.Class.Name} crit={crit} ({hit_stats[1]}/{hit_stats[0]} crits so far)"
-        )
-
-
+    if crit_ticks % 120 == 0:  # ~2s at 60fps: regions of newly loaded enemies
+        apply_always_crit(True)
 
 
 # --- Hold to fire ------------------------------------------------------------
-# Semi-auto guns (most pistols) fire once per click. Our guess (not confirmed in game yet):
-# WillowWeapon.AutomaticBurstCount is the shots-per-trigger-pull, and 0 means "keep firing
-# while held". Each gun's original value is logged once, so unrealsdk.log shows whether
-# full-auto guns really read 0; a gun without the property logs its burst/auto-like property
-# names instead.
+# WillowWeapon.AutomaticBurstCount is the shots per trigger pull: semi-auto pistols read 1,
+# full-auto guns 0 (confirmed 2026-12-09). Setting the held gun to 0 makes it fire while held.
 hold_to_fire = BoolOption(
     "Hold to Fire", False, description="Semi-auto guns keep firing while you hold the trigger."
 )
 BURST_FIELD = "AutomaticBurstCount"
 auto_guns: dict[str, tuple[WeakPointer, int]] = {}  # gun -> (gun, original value)
-guns_logged: set[str] = set()
-
-
-def log_gun(gun) -> None:
-    key = str(gun)
-    if key in guns_logged:
-        return
-    guns_logged.add(key)
-    if hasattr(gun, BURST_FIELD):
-        unrealsdk.logging.info(f"[Trainer] gun {gun.Name}: {BURST_FIELD}={getattr(gun, BURST_FIELD)}")
-        return
-    try:
-        names = [str(p.Name) for p in gun.Class._properties()
-                 if any(w in str(p.Name).lower() for w in ("burst", "auto", "semi", "firemode"))]
-    except Exception as ex:
-        names = [repr(ex)]
-    unrealsdk.logging.info(f"[Trainer] gun {gun.Name} has no {BURST_FIELD}; similar: {names}")
 
 
 def restore_guns() -> None:
@@ -599,10 +544,7 @@ def hold_to_fire_tick(pc, _args, _ret, _func) -> None:
     if not hold_to_fire.value or pc.Pawn is None:
         return
     gun = pc.Pawn.Weapon
-    if gun is None:
-        return
-    log_gun(gun)
-    if not hasattr(gun, BURST_FIELD):
+    if gun is None or not hasattr(gun, BURST_FIELD):
         return
     key = str(gun)
     if key not in auto_guns:
@@ -765,4 +707,5 @@ build_mod(
             tp_fast_travel, tp_level_transition,
         ]),
     ],
+    keybinds=[ghost_key],
 )
