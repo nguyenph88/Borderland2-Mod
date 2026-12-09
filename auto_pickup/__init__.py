@@ -1,9 +1,10 @@
 """Auto Pickup: collects loot within range of the player, filtered by the Mods menu options."""
 
 import math
+import re
 
 import unrealsdk
-from mods_base import BoolOption, GroupedOption, SliderOption, build_mod, hook
+from mods_base import BoolOption, GroupedOption, SliderOption, SpinnerOption, build_mod, hook
 from unrealsdk import logging
 from unrealsdk.hooks import Block, Type
 
@@ -40,6 +41,12 @@ min_level = SliderOption(
     description="Skip gear below this level. 0 = any level. Not applied to money/ammo/skins.",
 )
 
+RARITIES = ["Any", "Green+", "Blue+", "Purple+", "Orange only"]
+min_rarity = SpinnerOption(
+    "Minimum Rarity", "Any", RARITIES,
+    description="Leave gear below this rarity on the ground. Unique/legendary items are always picked up.",
+)
+
 el_none = BoolOption("Non-elemental", True)
 el_fire = BoolOption("Fire", True)
 el_shock = BoolOption("Shock", True)
@@ -55,6 +62,7 @@ OPTIONS = [
         pick_grenades, pick_relics, pick_class_mods, pick_other,
     ]),
     min_level,
+    min_rarity,
     GroupedOption("Weapon Elements", [
         el_none, el_fire, el_shock, el_corrosive, el_slag, el_explosive,
     ]),
@@ -97,6 +105,29 @@ def weapon_element(item) -> BoolOption:
     return next((opt for word, opt in ELEMENTS if word in name), el_none)
 
 
+# Rarity from the gear's balance name, as seen in game (2026-12-09): "AR_Bandit" (no rarity
+# word = common), "Pistol_Dahl_2_Uncommon", "ItemGrade_Gear_Shield_Standard_01_Common".
+# Checked in order: "veryrare" before "rare", "uncommon" before "common".
+RARITY_WORDS = (("legendary", 4), ("veryrare", 3), ("alien", 3), ("uncommon", 1), ("common", 0), ("rare", 2))
+UNIQUE = 4  # a named item (e.g. ..._5_ThunderballFists): always kept
+left_behind: set[str] = set()  # pickups already logged as left on the ground
+
+
+def rarity_rank(item) -> int:
+    bal = getattr(item.DefinitionData, "BalanceDefinition", None)
+    return rank_from_name(str(bal.Name) if bal is not None else "")
+
+
+def rank_from_name(name: str) -> int:
+    name = name.lower()
+    for word, rank in RARITY_WORDS:
+        if word in name:
+            return rank
+    # No rarity word: a plain "Maker_Type" name is common; a numbered one is a named unique.
+    # ponytail: name heuristic; anything odd lands on "unique", so it's kept, never lost.
+    return UNIQUE if (not name or re.search(r"_\d_", name)) else 0
+
+
 def wanted(item) -> bool:
     cls = item.Class.Name
     if "Customization" in cls or "Mission" in cls:
@@ -116,6 +147,13 @@ def wanted(item) -> bool:
         return False
     level = getattr(item.DefinitionData, "GameStage", 0) or 0
     if level and level < min_level.value:
+        return False
+    if rarity_rank(item) < RARITIES.index(min_rarity.value):
+        key = str(item)
+        if key not in left_behind:  # once per item, so the log stays readable
+            left_behind.add(key)
+            bal = getattr(item.DefinitionData, "BalanceDefinition", None)
+            logging.info(f"[AutoPickup] left (rarity) {bal.Name if bal else item.Class.Name}")
         return False
     if "Weapon" in cls:
         return weapon_element(item).value
@@ -234,7 +272,9 @@ def player_tick(pc, _args, _ret, _func) -> None:
             if not wanted(item):
                 continue
             # Captured before: a picked-up item is destroyed, don't touch it after.
-            label = f"{item.Class.Name} {definition_of(item)}"
+            # The balance name usually carries the rarity (e.g. ..._4_Rare), handy in the log.
+            balance = getattr(item.DefinitionData, "BalanceDefinition", None)
+            label = f"{item.Class.Name} {definition_of(item)} [{balance.Name if balance else '-'}]"
             key = str(pickup)
             if key not in tried:  # once per item, so a full backpack doesn't flood the log
                 tried.add(key)
