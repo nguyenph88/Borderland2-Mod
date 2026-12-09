@@ -1,0 +1,271 @@
+"""Auto Pickup: collects loot within range of the player, filtered by the Mods menu options."""
+
+import math
+
+import unrealsdk
+from mods_base import BoolOption, GroupedOption, SliderOption, build_mod, hook
+from unrealsdk import logging
+from unrealsdk.hooks import Block, Type
+
+__version__ = "1.1"
+__author__ = "Peter Nguyen"
+
+# PlayerTick runs every frame; scanning every 15th frame is ~4x a second at 60 fps.
+SCAN_EVERY_TICKS = 15
+
+# --- Options (shown in Mods > Auto Pickup) -----------------------------------
+range_percent = SliderOption(
+    "Range (%)", 200, 100, 1000, step=25,
+    description="Pickup range as a percent of the normal 'press E' distance.",
+)
+
+open_chests = BoolOption(
+    "Auto-open Containers", True,
+    description="Opens chests, ammo boxes, lockers, etc. within range, like pressing E.",
+)
+
+pick_money = BoolOption("Money & Eridium", True)
+pick_ammo = BoolOption("Ammo & Health", True)
+pick_weapons = BoolOption("Weapons", True)
+pick_shields = BoolOption("Shields", True)
+pick_grenades = BoolOption("Grenade Mods", True)
+pick_relics = BoolOption("Relics", True)
+pick_class_mods = BoolOption("Class Mods", True)
+pick_other = BoolOption(
+    "Skins & Other", True, description="Heads/skins, mission items and anything not listed above."
+)
+
+min_level = SliderOption(
+    "Minimum Gear Level", 0, 0, 80,
+    description="Skip gear below this level. 0 = any level. Not applied to money/ammo/skins.",
+)
+
+el_none = BoolOption("Non-elemental", True)
+el_fire = BoolOption("Fire", True)
+el_shock = BoolOption("Shock", True)
+el_corrosive = BoolOption("Corrosive", True)
+el_slag = BoolOption("Slag", True)
+el_explosive = BoolOption("Explosive", True)
+
+OPTIONS = [
+    range_percent,
+    open_chests,
+    GroupedOption("Pick Up", [
+        pick_money, pick_ammo, pick_weapons, pick_shields,
+        pick_grenades, pick_relics, pick_class_mods, pick_other,
+    ]),
+    min_level,
+    GroupedOption("Weapon Elements", [
+        el_none, el_fire, el_shock, el_corrosive, el_slag, el_explosive,
+    ]),
+]
+
+# Class-name token -> option. Checked in order.
+GEAR = (
+    ("Weapon", pick_weapons),
+    ("Shield", pick_shields),
+    ("Grenade", pick_grenades),
+    ("Artifact", pick_relics),
+    ("ClassMod", pick_class_mods),
+)
+
+# Word in the weapon's elemental part name -> option.
+# ponytail: name matching; a weapon whose element is built in rather than rolled as a part
+# (some legendaries) counts as non-elemental. Read its damage type if that matters.
+ELEMENTS = (
+    ("fire", el_fire),
+    ("incendiary", el_fire),
+    ("shock", el_shock),
+    ("corrosive", el_corrosive),
+    ("slag", el_slag),
+    ("amp", el_slag),
+    ("explosive", el_explosive),
+)
+
+
+# --- Filters -----------------------------------------------------------------
+def definition_of(item):
+    # Weapons carry WeaponDefinitionData (WeaponTypeDefinition); everything else
+    # carries ItemDefinitionData (ItemDefinition).
+    data = item.DefinitionData
+    return getattr(data, "ItemDefinition", None) or getattr(data, "WeaponTypeDefinition", None)
+
+
+def weapon_element(item) -> BoolOption:
+    part = getattr(item.DefinitionData, "ElementalPartDefinition", None)
+    name = str(getattr(part, "Name", "")).lower() if part is not None else ""
+    return next((opt for word, opt in ELEMENTS if word in name), el_none)
+
+
+def wanted(item) -> bool:
+    cls = item.Class.Name
+    if "Customization" in cls or "Mission" in cls:
+        return pick_other.value
+    if "Usable" in cls:  # money, eridium, ammo, health vials, etc.
+        definition = str(definition_of(item)).lower()
+        if "currency" in definition:
+            return pick_money.value
+        if "ammo" in definition or "health" in definition:
+            return pick_ammo.value
+        return pick_other.value
+
+    gear = next((opt for token, opt in GEAR if token in cls), None)
+    if gear is None:
+        return pick_other.value
+    if not gear.value:
+        return False
+    level = getattr(item.DefinitionData, "GameStage", 0) or 0
+    if level and level < min_level.value:
+        return False
+    if "Weapon" in cls:
+        return weapon_element(item).value
+    return True
+
+
+# --- Loop --------------------------------------------------------------------
+ticks_left = 0
+scans = 0
+picking_up = False
+# UniqueIds of items that have been in our inventory. Anything we drop on purpose
+# keeps its id, so it is not sucked straight back up.
+owned_ids: set[int] = set()
+
+
+def unique_id(item) -> int:
+    data = item.DefinitionData
+    return getattr(data, "UniqueId", 0) if data is not None else 0
+
+
+def remember_owned(pc) -> None:
+    items = []
+    backpack = pc.GetPawnInventoryManager()
+    if backpack is not None:
+        items += list(backpack.Backpack)
+    inv = pc.Pawn.InvManager
+    if inv is not None:
+        for chain in (inv.InventoryChain, inv.ItemChain):  # equipped weapons / gear
+            while chain is not None:
+                items.append(chain)
+                chain = chain.Inventory
+    owned_ids.update(uid for uid in map(unique_id, items) if uid)
+
+
+# --- Containers --------------------------------------------------------------
+# Loot containers all live in this package; doors, switches, vendors etc. don't.
+TREASURE_PREFIX = "gd_balance_treasure.interactiveobjects."
+opened: set[str] = set()  # objects already used this map, so each is opened once
+seen_other: set[str] = set()  # non-treasure definitions already logged
+tried: set[str] = set()  # pickups already logged as "trying"
+
+
+def open_containers(pc, me, max_dist) -> bool:
+    """Opens containers in range. True if any was opened this call."""
+    any_opened = False
+    for io in unrealsdk.find_all("WillowInteractiveObject"):
+        try:
+            definition = io.InteractiveObjectDefinition
+            if definition is None or io.bDeleteMe:
+                continue
+            loc = io.Location
+            if math.dist((loc.X, loc.Y, loc.Z), (me.X, me.Y, me.Z)) > max_dist:
+                continue
+            key = str(io)
+            if key in opened:
+                continue
+            path = str(definition)
+            if TREASURE_PREFIX not in path.lower():
+                if path not in seen_other:  # logged once, to spot containers we miss
+                    seen_other.add(path)
+                    logging.info(f"[AutoPickup] not a container: {path}")
+                continue
+            opened.add(key)
+            any_opened = True
+            # Logged *before* the native call: if the game crashes, this is the last line.
+            logging.info(f"[AutoPickup] opening {path}")
+            # ponytail: UsedBy runs locally; fine offline/as host, a co-op client would need ServerUse.
+            io.UsedBy(pc.Pawn)
+        except Exception as ex:
+            logging.warning(f"[AutoPickup] could not open container: {ex!r}")
+    return any_opened
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def player_tick(pc, _args, _ret, _func) -> None:
+    global ticks_left, picking_up, scans
+    ticks_left -= 1
+    if ticks_left > 0:
+        return
+    ticks_left = SCAN_EVERY_TICKS
+
+    globals_ = pc.GetWillowGlobals()
+    if pc.Pawn is None or globals_ is None:  # loading screen / dead
+        opened.clear()  # a reloaded map has fresh, closed chests with the same names
+        tried.clear()
+        return
+
+    try:
+        remember_owned(pc)
+    except Exception as ex:
+        logging.warning(f"[AutoPickup] could not read inventory: {ex!r}")
+    max_dist = globals_.GetGlobalsDefinition().PlayerInteractionDistance * range_percent.value / 100
+    me = pc.CalcViewActorLocation
+
+    scans += 1
+    if open_chests.value and scans % 4 == 0:  # find_all walks every object; ~1x a second
+        if open_containers(pc, me, max_dist):
+            return  # let the loot finish spawning; the next scan picks it up
+
+    # Copy the list: a successful pickup removes the entry from PickupList mid-loop.
+    for pickup in list(globals_.PickupList):
+        try:
+            # The game's own "can this be picked up yet" flag (false while still spawning
+            # out of a container, etc.), and actors already being destroyed.
+            if pickup.bDeleteMe or not pickup.bPickupable:
+                continue
+            item = pickup.Inventory
+            if item is None or item.Class is None:
+                continue
+            uid = unique_id(item)
+            if uid and uid in owned_ids:
+                continue
+            loc = pickup.Location
+            if math.dist((loc.X, loc.Y, loc.Z), (me.X, me.Y, me.Z)) > max_dist:
+                continue
+            if not wanted(item):
+                continue
+            # Captured before: a picked-up item is destroyed, don't touch it after.
+            label = f"{item.Class.Name} {definition_of(item)}"
+            key = str(pickup)
+            if key not in tried:  # once per item, so a full backpack doesn't flood the log
+                tried.add(key)
+                logging.info(f"[AutoPickup] trying {label}")  # before the native call, as above
+            before = len(globals_.PickupList)
+            picking_up = True
+            try:
+                pc.PickupPickupable(pickup, False)
+            finally:
+                picking_up = False
+            if len(globals_.PickupList) < before:
+                logging.info(f"[AutoPickup] picked {label}")
+        except Exception as ex:  # one bad pickup must not stop the rest
+            logging.warning(f"[AutoPickup] skipped one: {ex!r}")
+
+
+# When the backpack is full, hide the "inventory full" toast and the item's hop,
+# but only for our attempts; manual pickups still show them.
+@hook("WillowGame.WillowPlayerController:ClientDisplayPickupFailedMessage", Type.PRE)
+def hide_full_message(*_):
+    return Block if picking_up else None
+
+
+@hook("WillowGame.WillowPickup:FailedPickup", Type.PRE)
+def hide_failed_hop(*_):
+    return Block if picking_up else None
+
+
+build_mod(
+    name="Auto Pickup",
+    description="Picks up loot within range automatically. Items you drop stay dropped.",
+    auto_enable=True,
+    options=OPTIONS,
+)
