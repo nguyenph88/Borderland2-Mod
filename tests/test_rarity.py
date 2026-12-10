@@ -23,6 +23,9 @@ CASES = {
     "AR_Dahl_5_Alien": 3,  # E-tech
     "ItemGrade_Gear_Shield_Absorption_06_Legendary": 4,
     "Pistol_Maliwan_5_ThunderballFists": UNIQUE,  # named unique: always kept
+    "GM_AreaEffect_1_NoInterp": 0,  # seen in game: common grenade, was wrongly "unique"
+    "GM_Singularity_1_NoInterp": 0,  # seen in game
+    "GM_Transfusion_2_Uncommon_NoInterp": 1,  # seen in game
     "": UNIQUE,  # unreadable: kept rather than lost
 }
 
