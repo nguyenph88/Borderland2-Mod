@@ -78,7 +78,7 @@ this point of the frame), checked by `python tests/test_radar_projection.py`.
 
 ### Trainer (`trainer/`)
 
-Offline cheats, all set from **Mods > Trainer**; **Numpad 2** (rebindable) toggles ghost mode, **Numpad 3** the hit aura.
+Offline cheats, all set from **Mods > Trainer**; **Numpad 2** (rebindable) toggles ghost mode.
 Everything starts Off.
 Money, XP, levels and items gained while cheating are saved permanently, so back up your saves first.
 
@@ -98,10 +98,44 @@ Money, XP, levels and items gained while cheating are saved permanently, so back
 | Passive Enemies | Off / Neutral (ignore you until attacked) / Friendly |
 | Run Speed / Jump Height | Movement and jump multipliers: 100% = normal, up to 300% = x3 |
 | Ghost | Toggle fly/noclip mode (button or Numpad 2), plus flying speed |
-| Hit Aura | Numpad 3: auto-shoots the nearest enemy (an enemy that takes no damage for 1.5 s, e.g. behind a wall, is skipped for 3 s) within the radius (5–50 m) with the gun you hold. Only the bullets are aimed; your camera doesn't move. Real shots, so ammo, element and fire rate apply. Unconfirmed in game |
 | Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit |
 
 Rewritten from [Apple's Borderlands Cheats](https://github.com/apple1417/willow2-sdk-mods) by apple1417.
+
+### Hit Aura (`hit_aura/`)
+
+**Numpad 3** (rebindable) turns it on and off; it starts off. While on, it shoots the nearest
+enemy within the radius (5–50 m, in **Mods > Hit Aura**) with the gun you hold, no button needed.
+Only the bullets are aimed (hooked in `WillowWeapon:AddSpread`); your camera doesn't move. Real
+shots, so ammo, element, crits and fire rate apply, and semi-auto guns fire while held.
+Confirmed in game.
+
+Walls: no engine visibility check (Trace, FastTrace, LineOfSightTo, CanSeeByPoints) works from the
+SDK here; they all return blank. So the bullets are the check: an enemy that takes no damage for
+1.5 s is skipped for 3 s. With the Trainer's No Spread on too, both hook `AddSpread`, so the aim
+may fight; turn No Spread off if shots stop following enemies.
+`python tests/test_aura_aim.py` checks the aim math.
+
+### Hit Aura 2 (`hit_aura_2/`)
+
+Every enemy within the radius takes a hit from the gun you hold, plus its element (burn, shock,
+corrode, slag), every pulse, without firing: through walls and with no ammo. On while the mod is
+enabled; **F4** (rebindable) pauses it, and the on/off message shows the key currently bound.
+Settings in **Mods > Hit Aura 2**: Radius (5–50 m), Pulse Every (100–2000 ms), Damage (% of one
+shot). Confirmed in game:
+
+- Damage: the enemy's `TakeDamage` with your gun as the cause and you as the attacker, so kills
+  give XP. One shot = `InstantHitDamage` × `ProjectilesPerShot` (pellets).
+- Element: `TakeDamage` carries none, so each surviving enemy also gets the gun's status effect via
+  `StatusEffectComp.ApplyStatusEffect`, on every pulse (no chance roll).
+  `CheatApplyStatusEffect` runs but does nothing in the released game.
+- No crits: the hits name no body part.
+
+Safety (untested): hitting scripted actors during boss intros and cutscenes froze or crashed the
+game. Now the aura pauses during cutscenes and while you have no body (loading), then waits
+**Resume Delay** (0–5000 ms, default 1500) before hitting again. It skips pawns that can't be
+damaged, are hidden, or have no AI controller. **F5** dumps every in-range target's state to the
+log, a temporary aid for finding how the game marks mobs that haven't appeared yet.
 
 ### Loot Luck (`loot_luck/`)
 
@@ -134,6 +168,8 @@ The extra-roll hook is the one used by [DropChanceMultiplier](https://github.com
    New-Item -ItemType Junction -Path "<game>\sdk_mods\trainer" -Target "<this repo>\trainer"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\loot_luck" -Target "<this repo>\loot_luck"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\treasure_radar" -Target "<this repo>\treasure_radar"
+   New-Item -ItemType Junction -Path "<game>\sdk_mods\hit_aura" -Target "<this repo>\hit_aura"
+   New-Item -ItemType Junction -Path "<game>\sdk_mods\hit_aura_2" -Target "<this repo>\hit_aura_2"
    ```
 3. Start the game. **Mods** appears on the main menu.
 

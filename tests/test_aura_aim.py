@@ -8,7 +8,7 @@ for mod in ("unrealsdk", "unrealsdk.hooks", "unrealsdk.unreal", "mods_base", "ui
     sys.modules[mod] = MagicMock()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from trainer import aim_rotation  # noqa: E402
+from hit_aura import aim_rotation  # noqa: E402
 
 # Unreal: X forward, Y right, Z up; a quarter turn is 16384.
 assert aim_rotation((0, 0, 0), (1000, 0, 0)) == (0, 0)
