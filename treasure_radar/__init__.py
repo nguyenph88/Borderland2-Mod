@@ -4,8 +4,10 @@ Only reads the game and draws on the HUD; it never opens or picks up anything (A
 that). A chest's marker goes away once it's opened, a drop's once it's picked up.
 """
 
+import json
 import math
 import re
+from pathlib import Path
 
 import unrealsdk
 from mods_base import ENGINE, BoolOption, SliderOption, SpinnerOption, build_mod, get_pc, hook, keybind
@@ -88,7 +90,12 @@ def rank_from_name(name: str) -> int:
     for word, rank in RARITY_WORDS:
         if word in name:
             return rank
-    return 4 if (not name or re.search(r"_\d_", name)) else 0
+    # Numbered, no rarity word = named unique, but grades 1-2 are common/uncommon
+    # (GM_AreaEffect_1_NoInterp, a common grenade, was marked orange).
+    grade = re.search(r"_(\d)_", name)
+    if grade and int(grade[1]) <= 2:
+        return int(grade[1]) - 1
+    return 4 if (not name or grade) else 0
 
 
 def usable(io) -> bool:
@@ -101,6 +108,27 @@ def usable(io) -> bool:
 targets: list[tuple[WeakPointer, str, tuple[int, int, int]]] = []
 announced: set[str] = set()  # legendary drops already announced
 ticks = 0
+
+
+# A discovered vault symbol stays visible and bCanBeUsed: the game keeps no "found" flag on it we
+# could read. Discovery happens up close, so one we've been within FOUND_WITHIN of counts as found.
+# ponytail: proximity proxy; one only seen from farther away keeps its marker until you walk up.
+FOUND_WITHIN = 8 * 100  # ~1 unit = 1 cm
+FOUND_FILE = Path(__file__).with_name("found_vaults.json")  # gitignored; survives restarts
+found_vaults: set[str] = set(json.loads(FOUND_FILE.read_text())) if FOUND_FILE.exists() else set()
+
+
+def vault_found(io, pc) -> bool:
+    key = f"{ENGINE.GetCurrentWorldInfo().GetMapName()}:{io.Name}"  # level-placed: stable names
+    if key in found_vaults:
+        return True
+    me, it = pc.Pawn.Location, io.Location
+    if math.dist((me.X, me.Y, me.Z), (it.X, it.Y, it.Z)) < FOUND_WITHIN:
+        found_vaults.add(key)
+        FOUND_FILE.write_text(json.dumps(sorted(found_vaults)))
+        logging.info(f"[TreasureRadar] vault symbol found: {key}")
+        return True
+    return False
 
 
 def refresh(pc) -> None:
@@ -117,7 +145,8 @@ def refresh(pc) -> None:
                     if wanted:
                         found.append((WeakPointer(io), *chest_style(name)))
                 elif mark_vault.value and "vault" in name.lower():  # IO_VaultRoy (GD_LevelChallenges)
-                    found.append((WeakPointer(io), "Vault Symbol", (200, 110, 255)))
+                    if pc.Pawn is not None and not vault_found(io, pc):
+                        found.append((WeakPointer(io), "Vault Symbol", (200, 110, 255)))
             except Exception:
                 continue
     if mark_drops.value != "Off":

@@ -45,7 +45,7 @@ Settings in **Mods > Auto Pickup**:
 | Auto-open Treasure Chests | Also opens the other chests: red, pirate, Hyperion… (off, so you can find them; see Treasure Radar). The Golden Chest is never opened, since it spends Golden Keys |
 | Pick Up | Toggles for money & eridium, ammo & health, weapons, shields, grenade mods, relics, class mods, skins & other |
 | Max Levels Below Me | Leaves gear more than this many levels below your character; follows your level (80 = any level) |
-| Minimum Rarity | Any / Green+ / Blue+ / Purple+ / Orange only. Read from the item's balance name; named uniques are always picked up |
+| Minimum Rarity | Any / Green+ / Blue+ / Purple+ / Orange only. Read from the item's balance name; named uniques are always picked up. A numbered name with no rarity word is a named unique only from grade 3 up (`GM_AreaEffect_1_NoInterp` is a common grenade) |
 | Weapon Elements | Which weapon elements to pick up (non-elemental, fire, shock, corrosive, slag, explosive) |
 
 Successful pickups are logged as `[AutoPickup] picked ...` (with the balance name, which shows
@@ -69,7 +69,7 @@ anything. **Numpad 1** (rebindable) shows/hides it. Settings in **Mods > Treasur
 | Mark Treasure Chests | Unopened chests: red chest in red, Golden Chest gold, others blue. The marker goes once it's opened |
 | Mark Weapon Chests | The plain weapon chests, in white (off) |
 | Mark Drops | Off / Purple+ / Legendary: gear on the ground, until picked up. A legendary also shows a message once, in case your backpack is full |
-| Mark Vault Symbols | The hidden Cult of the Vault symbols |
+| Mark Vault Symbols | The hidden Cult of the Vault symbols. The game keeps no readable "found" flag, so one you've been within 8 m of counts as found and stays hidden (saved in `treasure_radar/found_vaults.json`) |
 | Max Distance (m) | 0 = whole map; ~50 = only hints when you're close |
 | Show Height | Adds "up 12m" / "down 8m" when the target is a storey or more above or below you |
 
@@ -137,6 +137,16 @@ game. Now the aura pauses during cutscenes and while you have no body (loading),
 damaged, are hidden, or have no AI controller. **F5** dumps every in-range target's state to the
 log, a temporary aid for finding how the game marks mobs that haven't appeared yet.
 
+### Auto Sell (`auto_sell/`)
+
+Opening any vendor sells backpack gear automatically. Favorites are never sold; items you marked
+as trash always are; equipped gear is untouched. Settings in **Mods > Auto Sell**: Sell Rarity At
+or Below (Off … Very Rare, default Uncommon; legendaries and named uniques never sell by rarity)
+and Sell Levels Below Mine (0 = off). An item sells if either matches. It marks each match as
+trash and calls the game's own `SellAllTrash()`, which pays you. Rarity uses Auto Pickup's
+`rank_from_name`, so Auto Pickup must be installed. **Unconfirmed in game.**
+`python tests/test_auto_sell.py` checks the rules.
+
 ### Loot Luck (`loot_luck/`)
 
 Makes rare-or-better gear the norm. BL2's loot pools choose a rarity by weighting sub-pools
@@ -170,6 +180,7 @@ The extra-roll hook is the one used by [DropChanceMultiplier](https://github.com
    New-Item -ItemType Junction -Path "<game>\sdk_mods\treasure_radar" -Target "<this repo>\treasure_radar"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\hit_aura" -Target "<this repo>\hit_aura"
    New-Item -ItemType Junction -Path "<game>\sdk_mods\hit_aura_2" -Target "<this repo>\hit_aura_2"
+   New-Item -ItemType Junction -Path "<game>\sdk_mods\auto_sell" -Target "<this repo>\auto_sell"
    ```
 3. Start the game. **Mods** appears on the main menu.
 

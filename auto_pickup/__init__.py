@@ -136,7 +136,11 @@ def rank_from_name(name: str) -> int:
             return rank
     # No rarity word: a plain "Maker_Type" name is common; a numbered one is a named unique.
     # ponytail: name heuristic; anything odd lands on "unique", so it's kept, never lost.
-    return UNIQUE if (not name or re.search(r"_\d_", name)) else 0
+    # Grades 1-2 are common/uncommon though: GM_AreaEffect_1_NoInterp is a plain common grenade.
+    grade = re.search(r"_(\d)_", name)
+    if grade and int(grade[1]) <= 2:
+        return int(grade[1]) - 1
+    return UNIQUE if (not name or grade) else 0
 
 
 my_level = 0  # character level, read each scan
