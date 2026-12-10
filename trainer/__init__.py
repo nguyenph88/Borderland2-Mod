@@ -1,4 +1,4 @@
-"""Trainer: offline cheats, controlled from Mods > Trainer (Numpad 2 ghost mode, Numpad 3 hit aura).
+"""Trainer: offline cheats, controlled from Mods > Trainer (Numpad 2 toggles ghost mode).
 
 Rewritten from apple1417's "Apple's Borderlands Cheats"
 (github.com/apple1417/willow2-sdk-mods), used as a reference for which game
@@ -11,7 +11,6 @@ unlike the rest of the repo.
 
 import math
 import sys
-import time
 
 import unrealsdk
 from mods_base import (
@@ -147,19 +146,10 @@ def spread_aim(obj, _args, _ret, _func):
 
 @hook("WillowGame.WillowWeapon:AddSpread")
 def spread_weapon(obj, args, _ret, _func):
-    pawn = my_pawn()
-    if obj.Owner is None or obj.Owner != pawn:  # enemies use this too
-        return None
-    # Hit Aura: send this shot at the target (silent aim). Done here, per shot, not in
-    # GetAdjustedAimFor: the game feeds that one into the camera too, which turned the view.
-    target = aura_target()
-    if target is not None:
-        eye = tuple_of(pawn.Location)
-        pitch, yaw = aim_rotation((eye[0], eye[1], eye[2] + pawn.BaseEyeHeight), tuple_of(target.Location))
-        aura_log("redirecting a shot")
-        return Block, unrealsdk.make_struct("Rotator", Pitch=pitch, Yaw=yaw, Roll=0)
-    # Skip the weapon's own cone.
-    return (Block, args.BaseAim) if no_spread.value else None
+    # Skip the weapon's own cone, for our guns only (enemies use this too).
+    if no_spread.value and obj.Owner is not None and obj.Owner == my_pawn():
+        return Block, args.BaseAim
+    return None
 
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
@@ -549,12 +539,12 @@ def restore_guns() -> None:
     auto_guns.clear()
 
 
-hold_to_fire.set_on_change(lambda _opt, on: None if on or hit_aura.value else restore_guns())
+hold_to_fire.set_on_change(lambda _opt, on: None if on else restore_guns())
 
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def hold_to_fire_tick(pc, _args, _ret, _func) -> None:
-    if not (hold_to_fire.value or hit_aura.value) or pc.Pawn is None:  # the aura holds the trigger too
+    if not hold_to_fire.value or pc.Pawn is None:
         return
     gun = pc.Pawn.Weapon
     if gun is None or not hasattr(gun, BURST_FIELD):
@@ -687,158 +677,6 @@ def restore_movement() -> None:
     move_base.clear()
 
 
-# --- Hit Aura ----------------------------------------------------------------
-# Enemies that come within the radius get shot with the gun in your hands, no button needed.
-# Every few ticks we pick the nearest live enemy and hold the trigger; the AddSpread hook
-# (in the spread section) points each shot at it while your camera stays put. Real shots, so
-# element, crits, splash, fire rate, reloads and ammo all still apply.
-# Semi-auto guns are made to fire while held, same as Hold to Fire. Confirmed in game 2026-12-10.
-hit_aura = BoolOption(
-    "Hit Aura", False,
-    description="Auto-shoots the nearest enemy within the radius with the gun you're holding. "
-    "Also on Numpad 3.",
-)
-aura_radius = SliderOption("Hit Aura Radius (m)", 15, 5, 50, step=5, description="How close an enemy must be.")
-aura_ptr = WeakPointer()  # current target
-aura_firing = False  # we're the ones holding the trigger
-aura_ticks = 0
-aura_logged = False
-
-
-def tuple_of(v) -> tuple[float, float, float]:
-    return (v.X, v.Y, v.Z)
-
-
-def aim_rotation(start, target) -> tuple[int, int]:
-    """(pitch, yaw) in Unreal rotator units (65536 = full turn) to look from start at target."""
-    dx, dy, dz = (t - s for t, s in zip(target, start))
-    to_units = 32768 / math.pi
-    return round(math.atan2(dz, math.hypot(dx, dy)) * to_units), round(math.atan2(dy, dx) * to_units)
-
-
-def aura_target():
-    global aura_logged
-    target = aura_ptr() if hit_aura.value else None
-    if target is not None and not aura_logged:
-        aura_logged = True
-        unrealsdk.logging.info(f"[Trainer] hit aura aiming at {target.Name}")
-    return target
-
-
-def aura_log(msg: str) -> None:
-    if msg not in aura_steps_logged:  # each step once, to find where a crash happens
-        aura_steps_logged.add(msg)
-        unrealsdk.logging.info(f"[Trainer] hit aura: {msg}")
-
-
-aura_steps_logged: set[str] = set()
-
-
-def world_pawns():
-    # The level's own linked list of spawned pawns. NOT find_all: that also returns archetype
-    # templates that live in no level, and calling native functions on those crashed the game.
-    pawn = ENGINE.GetCurrentWorldInfo().PawnList
-    while pawn is not None:
-        yield pawn
-        pawn = pawn.NextPawn
-
-
-# Walls: the real bullets are the line-of-sight test. No engine visibility check works from the
-# SDK here (2026-12-10, tested at a wall, the sky and an enemy in plain view): Trace (every flag,
-# extent and caller) returns no actor and a (0,0,0) hit; FastTrace, LineOfSightTo (even on
-# yourself) and CanSeeByPoints always return False. The game's own auto-aim does see targets
-# (AutoAimStrategy.InstantaneousTarget), but only the one under the crosshair. So if a target takes no damage from us for AURA_GIVE_UP seconds, something is in
-# the way: skip it for AURA_BLOCK_FOR seconds and shoot the next one.
-# ponytail: a reload longer than AURA_GIVE_UP also benches a visible target for a few seconds.
-AURA_GIVE_UP = 1.5
-AURA_BLOCK_FOR = 3.0
-aura_key = ""  # target we're shooting
-aura_since = 0.0  # when we started on it, or its last hit from us
-aura_blocked: dict[str, float] = {}  # target -> time it may be tried again
-
-
-def find_aura_target(pc):
-    me = pc.Pawn
-    friendly = ENGINE.GetCurrentWorldInfo().Game.IsFriendlyFire
-    here = tuple_of(me.Location)
-    now = time.monotonic()
-    best, best_dist = None, aura_radius.value * 100  # ~1 unit = 1 cm, as in Treasure Radar
-    for pawn in world_pawns():
-        if pawn == me or pawn.bDeleteMe or not hasattr(pawn, "GetHealth") or pawn.GetHealth() <= 0:
-            continue
-        dist = math.dist(here, tuple_of(pawn.Location))
-        if dist < best_dist and aura_blocked.get(str(pawn), 0) <= now and not friendly(pawn, me):
-            best, best_dist = pawn, dist
-    return best
-
-
-@hook("WillowGame.WillowAIPawn:TakeDamage", Type.POST_UNCONDITIONAL)
-@hook("WillowGame.WillowVehicle:TakeDamage", Type.POST_UNCONDITIONAL)
-def aura_hit(obj, args, _ret, _func) -> None:
-    global aura_since
-    if hit_aura.value and aura_key and str(obj) == aura_key and args.InstigatedBy == get_pc():
-        aura_since = time.monotonic()
-
-
-@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
-def aura_tick(pc, _args, _ret, _func) -> None:
-    global aura_ticks, aura_firing, aura_key, aura_since
-    if not hit_aura.value or pc.Pawn is None:
-        return
-    aura_ticks += 1
-    if aura_ticks % 6:  # ~10 scans a second
-        return
-    try:
-        target = find_aura_target(pc)
-    except Exception as ex:
-        unrealsdk.logging.warning(f"[Trainer] hit aura scan failed: {ex!r}")
-        hit_aura.value = False
-        return
-    now = time.monotonic()
-    for key in [k for k, until in aura_blocked.items() if until <= now]:
-        del aura_blocked[key]
-    if target is not None:
-        key = str(target)
-        if key != aura_key:
-            aura_key, aura_since = key, now
-        elif now - aura_since > AURA_GIVE_UP:
-            aura_blocked[key] = now + AURA_BLOCK_FOR
-            aura_key = ""
-            aura_log(f"{target.Class.Name} took no damage, likely behind a wall: skipping it for a bit")
-            target = None  # the next scan picks someone else
-    aura_ptr.replace(target)
-    if target is not None:
-        # ponytail: re-pressed every scan so firing resumes after a reload; if that stutters
-        # full-auto guns, press only on the first scan and after reloads.
-        pc.StartFire(0)
-        aura_firing = True
-    elif aura_firing:
-        pc.StopFire(0)
-        aura_firing = False
-
-
-def aura_off() -> None:
-    global aura_firing, aura_key
-    aura_ptr.replace(None)
-    aura_key = ""
-    aura_blocked.clear()
-    pc = get_pc(possibly_loading=True)
-    if aura_firing and pc is not None:
-        pc.StopFire(0)
-    aura_firing = False
-    if not hold_to_fire.value:
-        restore_guns()
-
-
-hit_aura.set_on_change(lambda _opt, on: None if on else aura_off())
-
-
-@keybind("Toggle Hit Aura", "NumPadThree")
-def aura_key() -> None:
-    hit_aura.value = not hit_aura.value
-    hud(f"Hit Aura {'ON' if hit_aura.value else 'OFF'}")
-
-
 # --- Mod ---------------------------------------------------------------------
 def on_enable() -> None:
     if always_crit.value:
@@ -854,7 +692,6 @@ def on_disable() -> None:
     restore_movement()
     restore_guns()
     restore_backpack()
-    aura_off()
     apply_always_crit(False)
     try:
         apply_allegiance(value=OFF)
@@ -865,14 +702,13 @@ def on_disable() -> None:
 build_mod(
     name="Trainer",
     description="Offline cheats: god mode, infinite ammo, no reload, damage multiplier, always crit, "
-    "run/jump boost, instant cooldown, one-shot kills, free shops, passive enemies, ghost mode, hit aura and more.",
+    "run/jump boost, instant cooldown, one-shot kills, free shops, passive enemies, ghost mode and more.",
     auto_enable=True,  # safe: every cheat defaults to Off
     options=[
         GroupedOption("Cheats", [
             god_mode, infinite_ammo, no_recoil, no_spread, instant_cooldown,
             damage_mult, always_crit, hold_to_fire, backpack_slots, one_shot, free_shops, passive_enemies,
         ]),
-        GroupedOption("Hit Aura", [hit_aura, aura_radius]),
         GroupedOption("Movement", [run_speed, jump_height]),
         GroupedOption("Ghost", [toggle_ghost, ghost_speed]),
         GroupedOption("Actions", [
@@ -880,5 +716,5 @@ build_mod(
             tp_fast_travel, tp_level_transition,
         ]),
     ],
-    keybinds=[ghost_key, aura_key],
+    keybinds=[ghost_key],
 )
