@@ -32,8 +32,14 @@ interval = SliderOption(
     description="Time between hits. Each pulse hits every enemy in range once.",
 )
 power = SliderOption("Damage (%)", 100, 10, 500, step=10, description="Each hit's damage, as a percent of one shot.")
+resume_delay = SliderOption(
+    "Resume Delay (ms)", 1500, 0, 5000, step=250,
+    description="After a cutscene or loading screen, wait this long before hitting again, so bosses "
+    "and spawns finish setting up.",
+)
 active = True  # the mod's whole point is to just run; F4 pauses it
 last_pulse = 0.0
+quiet_until = 0.0  # no pulses before this time; pushed forward while a cutscene/load is on
 
 
 def log_once(msg: str, _seen: set[str] = set()) -> None:  # noqa: B006 - the shared set is the point
@@ -62,8 +68,36 @@ def enemies_in_range(me) -> list:
     return [
         pawn for pawn in world_pawns()
         if pawn != me and not pawn.bDeleteMe and hasattr(pawn, "GetHealth") and pawn.GetHealth() > 0
+        # Scripted actors (boss intros, cutscene puppets) froze/crashed the game when hit: only hit
+        # pawns the game itself lets be damaged, that are visible and driven by an AI.
+        and pawn.bCanBeDamaged and not pawn.bHidden and pawn.Controller is not None
         and math.dist(here, tuple_of(pawn.Location)) < reach and not friendly(pawn, me)
     ]
+
+
+STATE_FIELDS = ("Physics", "bCollideActors", "bBlockActors", "bHidden", "bCanBeDamaged", "bStasis",
+                "DrawScale", "LastRenderTime", "bAmbientCreature", "bIsSpawning", "AIClass")
+
+
+@keybind("Hit Aura 2: dump targets", "F5")
+def dump_targets() -> None:
+    """TEMPORARY: press while a not-yet-appeared mob is being hit, to find what marks it."""
+    pc = ENGINE.GamePlayers[0].Actor
+    world = ENGINE.GetCurrentWorldInfo()
+    targets = enemies_in_range(pc.Pawn)
+    unrealsdk.logging.info(f"[HitAura2] dump at t={world.TimeSeconds:.1f}: {len(targets)} targets")
+    for pawn in targets:
+        state = {f: getattr(pawn, f) for f in STATE_FIELDS if hasattr(pawn, f)}
+        ctrl = pawn.Controller
+        state["controller_state"] = str(ctrl.GetStateName()) if ctrl else None
+        state["enemy"] = str(getattr(ctrl, "Enemy", None))
+        state["dist_m"] = round(math.dist(tuple_of(pc.Pawn.Location), tuple_of(pawn.Location)) / 100, 1)
+        unrealsdk.logging.info(f"[HitAura2] dump {pawn.Name} {state}")
+    show_hud_message("Hit Aura 2", f"dumped {len(targets)} targets to the log")
+
+
+def in_cutscene(pc) -> bool:
+    return bool(getattr(pc, "bCinematicMode", False) or pc.Pawn.bHidden)
 
 
 def shot_damage(gun) -> float:
@@ -110,12 +144,13 @@ def apply_effect(pc, pawn, effect, gun) -> None:
 
 @hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
 def tick(pc, _args, _ret, _func) -> None:
-    global last_pulse
+    global last_pulse, quiet_until
     me = pc.Pawn
-    if not active or me is None or me.Weapon is None:
-        return
     now = time.monotonic()
-    if now - last_pulse < interval.value / 1000:
+    if me is None or in_cutscene(pc):  # cutscene, or no body yet (loading): restart the wait
+        quiet_until = now + resume_delay.value / 1000
+        return
+    if not active or me.Weapon is None or now < quiet_until or now - last_pulse < interval.value / 1000:
         return
     last_pulse = now
     try:
@@ -129,6 +164,7 @@ def tick(pc, _args, _ret, _func) -> None:
         zero = unrealsdk.make_struct("Vector", X=0, Y=0, Z=0)
         with prevent_hooking_direct_calls():
             for pawn in targets:
+                log_once(f"hitting a {pawn.Class.Name}")  # last such line before a crash names the culprit
                 pawn.TakeDamage(damage, pc, pawn.Location, zero, source, unrealsdk.make_struct("TraceHitInfo"), gun)
                 if not pawn.bDeleteMe and pawn.GetHealth() > 0:  # this hit may have killed it
                     apply_effect(pc, pawn, effect, gun)
@@ -154,6 +190,6 @@ build_mod(
     description="Every enemy within the radius takes a hit from the gun you're holding, plus its element "
     "(burn, shock, ...), every pulse, without firing (through walls, no ammo). F4 pauses it.",
     auto_enable=True,
-    options=[radius, interval, power],
-    keybinds=[toggle],
+    options=[radius, interval, power, resume_delay],
+    keybinds=[toggle, dump_targets],
 )

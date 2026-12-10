@@ -131,6 +131,12 @@ shot). Confirmed in game:
   `CheatApplyStatusEffect` runs but does nothing in the released game.
 - No crits: the hits name no body part.
 
+Safety (untested): hitting scripted actors during boss intros and cutscenes froze or crashed the
+game. Now the aura pauses during cutscenes and while you have no body (loading), then waits
+**Resume Delay** (0–5000 ms, default 1500) before hitting again. It skips pawns that can't be
+damaged, are hidden, or have no AI controller. **F5** dumps every in-range target's state to the
+log, a temporary aid for finding how the game marks mobs that haven't appeared yet.
+
 ### Loot Luck (`loot_luck/`)
 
 Makes rare-or-better gear the norm. BL2's loot pools choose a rarity by weighting sub-pools
