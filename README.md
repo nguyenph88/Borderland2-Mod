@@ -78,7 +78,7 @@ this point of the frame), checked by `python tests/test_radar_projection.py`.
 
 ### Trainer (`trainer/`)
 
-Offline cheats, all set from **Mods > Trainer**; **Numpad 2** (rebindable) toggles ghost mode.
+Offline cheats, all set from **Mods > Trainer**; **Numpad 2** (rebindable) toggles ghost mode, **Numpad 3** the hit aura.
 Everything starts Off.
 Money, XP, levels and items gained while cheating are saved permanently, so back up your saves first.
 
@@ -98,6 +98,7 @@ Money, XP, levels and items gained while cheating are saved permanently, so back
 | Passive Enemies | Off / Neutral (ignore you until attacked) / Friendly |
 | Run Speed / Jump Height | Movement and jump multipliers: 100% = normal, up to 300% = x3 |
 | Ghost | Toggle fly/noclip mode (button or Numpad 2), plus flying speed |
+| Hit Aura | Numpad 3: auto-shoots the nearest enemy (an enemy that takes no damage for 1.5 s, e.g. behind a wall, is skipped for 3 s) within the radius (5–50 m) with the gun you hold. Only the bullets are aimed; your camera doesn't move. Real shots, so ammo, element and fire rate apply. Unconfirmed in game |
 | Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit |
 
 Rewritten from [Apple's Borderlands Cheats](https://github.com/apple1417/willow2-sdk-mods) by apple1417.
