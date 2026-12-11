@@ -111,24 +111,28 @@ ticks = 0
 
 
 # A discovered vault symbol stays visible and bCanBeUsed: the game keeps no "found" flag on it we
-# could read. Discovery happens up close, so one we've been within FOUND_WITHIN of counts as found.
-# ponytail: proximity proxy; one only seen from farther away keeps its marker until you walk up.
-FOUND_WITHIN = 8 * 100  # ~1 unit = 1 cm
+# could read, so we record the E press ourselves. Walking past one no longer counts (2026-12-11:
+# the old 8 m proximity rule hid a symbol the user only passed).
 FOUND_FILE = Path(__file__).with_name("found_vaults.json")  # gitignored; survives restarts
 found_vaults: set[str] = set(json.loads(FOUND_FILE.read_text())) if FOUND_FILE.exists() else set()
 
 
-def vault_found(io, pc) -> bool:
-    key = f"{ENGINE.GetCurrentWorldInfo().GetMapName()}:{io.Name}"  # level-placed: stable names
-    if key in found_vaults:
-        return True
-    me, it = pc.Pawn.Location, io.Location
-    if math.dist((me.X, me.Y, me.Z), (it.X, it.Y, it.Z)) < FOUND_WITHIN:
+def vault_key(io) -> str:
+    return f"{ENGINE.GetCurrentWorldInfo().GetMapName()}:{io.Name}"  # level-placed: stable names
+
+
+def is_vault(io) -> bool:
+    definition = io.InteractiveObjectDefinition
+    return definition is not None and "vault" in str(definition.Name).lower()  # IO_VaultRoy
+
+
+# Pressing E calls UsedBy. Auto Pickup also calls it, but only on loot containers, never on these.
+@hook("WillowGame.WillowInteractiveObject:UsedBy", Type.POST)
+def vault_used(io, _args, _ret, _func) -> None:
+    if is_vault(io) and (key := vault_key(io)) not in found_vaults:
         found_vaults.add(key)
         FOUND_FILE.write_text(json.dumps(sorted(found_vaults)))
         logging.info(f"[TreasureRadar] vault symbol found: {key}")
-        return True
-    return False
 
 
 def refresh(pc) -> None:
@@ -144,9 +148,8 @@ def refresh(pc) -> None:
                     wanted = mark_weapon_chests.value if is_weapon_chest(name) else mark_chests.value
                     if wanted:
                         found.append((WeakPointer(io), *chest_style(name)))
-                elif mark_vault.value and "vault" in name.lower():  # IO_VaultRoy (GD_LevelChallenges)
-                    if pc.Pawn is not None and not vault_found(io, pc):
-                        found.append((WeakPointer(io), "Vault Symbol", (200, 110, 255)))
+                elif mark_vault.value and is_vault(io) and vault_key(io) not in found_vaults:
+                    found.append((WeakPointer(io), "Vault Symbol", (200, 110, 255)))
             except Exception:
                 continue
     if mark_drops.value != "Off":

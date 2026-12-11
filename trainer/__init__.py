@@ -617,9 +617,24 @@ def backpack_tick(pc, _args, _ret, _func) -> None:
 # every tick because the game keeps resetting these. ponytail: baseline captured once per
 # pawn; speed from gear/skills gained after capture is ignored until the next map or pawn.
 run_speed = SliderOption(
-    "Run Speed (%)", 100, 100, 300, step=25,
-    description="Movement speed. 100 = normal, 200 = x2, 300 = x3.",
+    "Run Speed (%)", 100, 100, 500, step=25,
+    description="Movement speed. 100 = normal, 200 = x2, 300 = x3. Numpad +/- change it by 100.",
 )
+
+
+def bump_speed(delta: int) -> None:
+    run_speed.value = max(run_speed.min_value, min(run_speed.max_value, run_speed.value + delta))
+    hud(f"Run Speed {run_speed.value:g}%")
+
+
+@keybind("Run Speed +100", "Add")  # Unreal's name for numpad +
+def speed_up() -> None:
+    bump_speed(100)
+
+
+@keybind("Run Speed -100", "Subtract")  # numpad -
+def speed_down() -> None:
+    bump_speed(-100)
 jump_height = SliderOption(
     "Jump Height (%)", 100, 100, 300, step=25,
     description="Jump height. 100 = normal, 200 = twice as high, 300 = three times.",
@@ -716,5 +731,5 @@ build_mod(
             tp_fast_travel, tp_level_transition,
         ]),
     ],
-    keybinds=[ghost_key],
+    keybinds=[ghost_key, speed_up, speed_down],
 )
