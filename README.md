@@ -69,7 +69,7 @@ anything. **Numpad 1** (rebindable) shows/hides it. Settings in **Mods > Treasur
 | Mark Treasure Chests | Unopened chests: red chest in red, Golden Chest gold, others blue. The marker goes once it's opened |
 | Mark Weapon Chests | The plain weapon chests, in white (off) |
 | Mark Drops | Off / Purple+ / Legendary: gear on the ground, until picked up. A legendary also shows a message once, in case your backpack is full |
-| Mark Vault Symbols | The hidden Cult of the Vault symbols. The game keeps no readable "found" flag, so one you've been within 8 m of counts as found and stays hidden (saved in `treasure_radar/found_vaults.json`) |
+| Mark Vault Symbols | The hidden Cult of the Vault symbols. The game keeps no readable "found" flag, so one you've pressed E on counts as found and stays hidden; walking past doesn't count (saved in `treasure_radar/found_vaults.json`) |
 | Max Distance (m) | 0 = whole map; ~50 = only hints when you're close |
 | Show Height | Adds "up 12m" / "down 8m" when the target is a storey or more above or below you |
 
@@ -96,7 +96,7 @@ Money, XP, levels and items gained while cheating are saved permanently, so back
 | One Shot Kills | Any hit you land kills (XP still counts) |
 | Free Shops | Vendors, buyback, shop reset and Black Market cost nothing |
 | Passive Enemies | Off / Neutral (ignore you until attacked) / Friendly |
-| Run Speed / Jump Height | Movement and jump multipliers: 100% = normal, up to 300% = x3 |
+| Run Speed / Jump Height | Movement and jump multipliers: 100% = normal. Run Speed goes up to 500% (x5) and **Numpad +/-** change it by 100; Jump Height goes up to 300% (x3) |
 | Ghost | Toggle fly/noclip mode (button or Numpad 2), plus flying speed |
 | Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit |
 
