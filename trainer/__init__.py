@@ -458,6 +458,7 @@ def quest_station(mission):
     # on any failure we fall back to the quest's own map.
     try:
         status = str(get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission))
+        unrealsdk.logging.info(f"[Trainer] quest {mission.Name} status {status}")
         if "ReadyToTurnIn" in status or "RequiredObjectivesComplete" in status:
             return mission.TurnInStation or mission.TravelStation, "turn-in"
     except Exception as ex:
