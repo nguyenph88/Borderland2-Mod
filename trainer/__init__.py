@@ -492,6 +492,16 @@ def tp_quest_map(_) -> None:
     hud("Logged quest info, tell Claude to check")
 
 
+@keybind("Teleport: Quest Marker", "NumPadFour")
+def quest_marker_key() -> None:
+    tp_quest_marker.on_press(tp_quest_marker)
+
+
+@keybind("Quest Map Probe", "NumPadFive")
+def quest_map_key() -> None:
+    tp_quest_map.on_press(tp_quest_map)
+
+
 # --- Damage multiplier -------------------------------------------------------
 # pyunrealsdk doesn't reliably let a hook rewrite TakeDamage's args, so instead of changing the
 # incoming number we measure the health the hit removed and remove extra to match the multiplier.
@@ -818,5 +828,5 @@ build_mod(
             tp_fast_travel, tp_level_transition, tp_quest_marker, tp_quest_map,
         ]),
     ],
-    keybinds=[ghost_key, speed_up, speed_down],
+    keybinds=[ghost_key, speed_up, speed_down, quest_marker_key, quest_map_key],
 )
