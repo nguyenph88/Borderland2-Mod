@@ -466,6 +466,18 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         unrealsdk.logging.info(f"[Trainer] {mission.Name}: turn in at {mission.MissionTurnInLocation}, "
                                f"by name found {[f[0] for f in found]}")
         if not found:  # temporary probe, 2026-12-14
+            pc = get_pc()
+            for label, obj in (("pc", pc), ("hud", pc.myHUD), ("gri", pc.WorldInfo.GRI), ("tracker", tracker)):
+                if obj is None:
+                    continue
+                for prop in obj.Class._properties():
+                    name = str(prop.Name)
+                    if any(w in name.lower() for w in ("waypoint", "objective", "marker", "compass", "target")):
+                        try:
+                            value = str(getattr(obj, name))
+                        except Exception as ex:
+                            value = repr(ex)
+                        unrealsdk.logging.misc(f"[Trainer] {label}.{name} = {value[:300]}")
             unrealsdk.logging.misc(f"[Trainer] pawn tags: {sorted(tags)[:60]}")
             unrealsdk.logging.misc(f"[Trainer] directors: {[(str(n.Name), str(getattr(n, 'CurrentNameTag', None))) for n in tracker.MissionDirectors if n is not None]}"[:1500])
         return found
