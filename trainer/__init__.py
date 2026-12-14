@@ -457,11 +457,32 @@ def quest_markers(mission) -> list[tuple[str, object]]:
     if any("TravelStation" in str(o.Class.Name) for o in owners):
         return []
     found += [(o.Name, o.Location) for o in owners]
+    current = current_objectives(mission)
     for wp in unrealsdk.find_all("WillowWaypoint", exact=False):
         objective = getattr(getattr(wp, "WaypointInfo", None), "LinkedObjective", None)
-        if objective is not None and objective.Outer == mission:
+        if objective is not None and objective.Outer == mission and (current is None or objective in current):
             found.append((objective.Name, wp.Location))
     return found
+
+
+def current_objectives(mission) -> list | None:
+    """Objectives of the quest's current step; None if unknown (then nothing is filtered).
+
+    Every objective's WillowWaypoint sits in the map, finished and future ones too (2026-12-14:
+    a Southern Shelf quest jumped to ObtainShield). ponytail: MissionList[].MissionDef /
+    ActiveObjectiveSet / ObjectiveDefinitions are BL2 field names not yet seen here; the log line
+    below shows whether they resolved.
+    """
+    try:
+        for status in get_pc().WorldInfo.GRI.MissionTracker.MissionList:
+            if status.MissionDef == mission:
+                objectives = list(status.ActiveObjectiveSet.ObjectiveDefinitions)
+                unrealsdk.logging.info(f"[Trainer] {mission.Name} current objectives "
+                                       f"{[o.Name for o in objectives if o is not None]}")
+                return objectives
+    except Exception as ex:
+        unrealsdk.logging.warning(f"[Trainer] current objectives unknown: {ex!r}")
+    return None
 
 
 def jump_to_marker(mission) -> bool:
