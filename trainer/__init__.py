@@ -455,15 +455,19 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         # MissionDirectors; the quest's waypoints there were old objectives). Match the NPC by the
         # quest's turn-in name against each pawn's dialog name tag (DialogName_Hammerlock).
         words = [w.lower() for w in str(mission.MissionTurnInLocation).replace(".", " ").split() if len(w) > 3]
-        found = []
+        found, tags = [], set()
         pawn = get_pc().WorldInfo.PawnList  # not find_all: that crashed the game on pawns
         while pawn is not None:
             tag = str(getattr(getattr(pawn, "CurrentNameTag", None), "Name", "")).lower()
+            tags.add(f"{pawn.Class.Name}:{tag}")
             if tag and any(w in tag for w in words):
                 found.append((f"turn in: {tag}", pawn.Location))
             pawn = pawn.NextPawn
         unrealsdk.logging.info(f"[Trainer] {mission.Name}: turn in at {mission.MissionTurnInLocation}, "
                                f"by name found {[f[0] for f in found]}")
+        if not found:  # temporary probe, 2026-12-14
+            unrealsdk.logging.misc(f"[Trainer] pawn tags: {sorted(tags)[:60]}")
+            unrealsdk.logging.misc(f"[Trainer] directors: {[(str(n.Name), str(getattr(n, 'CurrentNameTag', None))) for n in tracker.MissionDirectors if n is not None]}"[:1500])
         return found
     found = []
     owners = waypoint_owners(mission)
