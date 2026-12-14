@@ -450,11 +450,10 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         return [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
                 if npc is not None and ends_mission(npc, mission)]
     found = []
-    owners = [comp.Owner for entry in tracker.MissionWaypoints if entry.Mission == mission
-              for comp in entry.Waypoints if comp is not None and comp.Owner is not None]
+    owners = waypoint_owners(mission)
     # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
     # Sanctuary's exit to Three Horns plus Hammerlock). Then every marker here is a signpost.
-    if any("TravelStation" in str(o.Class.Name) for o in owners):
+    if signpost_exits(owners):
         return []
     found += [(o.Name, o.Location) for o in owners]
     current = current_objectives(mission)
@@ -463,6 +462,27 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         if objective is not None and objective.Outer == mission and (current is None or objective in current):
             found.append((objective.Name, wp.Location))
     return found
+
+
+def waypoint_owners(mission) -> list:
+    tracker = get_pc().WorldInfo.GRI.MissionTracker
+    return [comp.Owner for entry in tracker.MissionWaypoints if entry.Mission == mission
+            for comp in entry.Waypoints if comp is not None and comp.Owner is not None]
+
+
+def signpost_exits(owners) -> list:
+    return [o for o in owners if "TravelStation" in str(o.Class.Name)]
+
+
+def exit_destination(exit_actor):
+    """The station on the far side of a map exit. ponytail: field name guessed, logged if wrong."""
+    travel_def = exit_actor.TravelDefinition
+    for name in ("DestinationStationDefinition", "DestinationStation"):
+        if (dest := getattr(travel_def, name, None)) is not None:
+            return dest
+    unrealsdk.logging.warning(f"[Trainer] no destination field on {travel_def}: "
+                              f"{[str(p.Name) for p in travel_def.Class._properties()]}")
+    return None
 
 
 def current_objectives(mission) -> list | None:
@@ -518,13 +538,23 @@ def tp_quest(_) -> None:
     if jump_to_marker(mission):  # a marker in this map means we're already in the right place
         return
     station, kind = quest_station(mission)
-    if station is None:
-        hud("This quest has no map station")
+    here = station is not None and any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation"))
+    if station is not None and not here:
+        travel(mission, station, kind)
         return
-    if any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation")):
-        hud("No quest marker in this map")
-        unrealsdk.logging.info(f"[Trainer] {mission.Name}: in its station's map but no marker here")
+    # We're in the quest's main map but its step is next door (only an exit is signposted), e.g.
+    # Southern Shelf vs Southern Shelf Bay: go through that exit.
+    exits = signpost_exits(waypoint_owners(mission))
+    dest = exit_destination(exits[0]) if exits else None
+    if dest is not None:
+        travel(mission, dest, f"exit {exits[0].Name} ->")
         return
+    hud("No quest marker in this map")
+    unrealsdk.logging.info(f"[Trainer] {mission.Name}: no marker here ({kind}, station "
+                           f"{station.Name if station else None}, here={here}, exits={len(exits)})")
+
+
+def travel(mission, station, kind: str) -> None:
     pc = get_pc()
     unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
     arrival.update(mission=mission, start=str(pc.WorldInfo.GetMapName(True)), ticks=0)
