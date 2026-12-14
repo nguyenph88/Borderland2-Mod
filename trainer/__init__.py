@@ -439,11 +439,15 @@ def ends_mission(npc, mission) -> bool:
 def quest_markers(mission) -> list[tuple[str, object]]:
     """(label, location) of every marker of this quest in the current map.
 
-    The tracker keeps three kinds (seen in game 2026-12-14): IconHelper_Directors = quest NPCs with
+    First choice is what the HUD draws (hud_waypoints). Fallbacks, from the tracker (seen in game
+    2026-12-14): MissionDirectors' MissionDirectives = quest NPCs with
     the quest you can hand in to them (the turn-in marker), MissionWaypoints = waypoint components on
     objects, and WillowWaypoint actors linked to an objective.
     """
     tracker = get_pc().WorldInfo.GRI.MissionTracker
+    hud_points = hud_waypoints()
+    if hud_points or hud_transition:  # the HUD knows: trust it over the lists below
+        return hud_points
     if ready_to_turn_in(mission):  # not WillowWaypoints: old objective markers would pull you back
         # IconHelper_Directors' ActionableMissionDefinition was None for Dr. Zed (2026-12-14), so
         # read each quest NPC's MissionDirectives (the quests it starts/ends) instead.
@@ -451,36 +455,9 @@ def quest_markers(mission) -> list[tuple[str, object]]:
                 if npc is not None and ends_mission(npc, mission)]
         if npcs:
             return npcs
-        # No NPC lists it (M_Ep2b_Henchman, 2026-12-14: turn in at "Sir Hammerlock", who isn't in
-        # MissionDirectors; the quest's waypoints there were old objectives). Match the NPC by the
-        # quest's turn-in name against each pawn's dialog name tag (DialogName_Hammerlock).
-        words = [w.lower() for w in str(mission.MissionTurnInLocation).replace(".", " ").split() if len(w) > 3]
-        found, tags = [], set()
-        pawn = get_pc().WorldInfo.PawnList  # not find_all: that crashed the game on pawns
-        while pawn is not None:
-            tag = str(getattr(getattr(pawn, "CurrentNameTag", None), "Name", "")).lower()
-            tags.add(f"{pawn.Class.Name}:{tag}")
-            if tag and any(w in tag for w in words):
-                found.append((f"turn in: {tag}", pawn.Location))
-            pawn = pawn.NextPawn
-        unrealsdk.logging.info(f"[Trainer] {mission.Name}: turn in at {mission.MissionTurnInLocation}, "
-                               f"by name found {[f[0] for f in found]}")
-        if not found:  # temporary probe, 2026-12-14
-            pc = get_pc()
-            for label, obj in (("pc", pc), ("hud", pc.myHUD), ("gri", pc.WorldInfo.GRI), ("tracker", tracker)):
-                if obj is None:
-                    continue
-                for prop in obj.Class._properties():
-                    name = str(prop.Name)
-                    if any(w in name.lower() for w in ("waypoint", "objective", "marker", "compass", "target")):
-                        try:
-                            value = str(getattr(obj, name))
-                        except Exception as ex:
-                            value = repr(ex)
-                        unrealsdk.logging.misc(f"[Trainer] {label}.{name} = {value[:300]}")
-            unrealsdk.logging.misc(f"[Trainer] pawn tags: {sorted(tags)[:60]}")
-            unrealsdk.logging.misc(f"[Trainer] directors: {[(str(n.Name), str(getattr(n, 'CurrentNameTag', None))) for n in tracker.MissionDirectors if n is not None]}"[:1500])
-        return found
+        # Hammerlock (M_Ep2b_Henchman, 2026-12-14) was neither a listed director nor a loaded pawn:
+        # only the HUD waypoints above can find such a turn-in.
+        return []
     found = []
     owners = waypoint_owners(mission)
     # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
@@ -494,6 +471,34 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         if objective is not None and objective.Outer == mission and (current is None or objective in current):
             found.append((objective.Name, wp.Location))
     return found
+
+
+hud_transition: list = []  # exit actors the HUD marks as "go through here" (bCanTransition)
+
+
+def hud_waypoints() -> list[tuple[str, object]]:
+    """What the HUD is drawing right now: GRI.ActiveWaypoints (found 2026-12-14), a fixed array of
+    {WaypointLocation, WaypointActor, WaypointObjective, bCanTransition}; unused slots are zeros.
+    Transition entries (marker on a map exit) go to hud_transition instead, so the caller travels.
+    """
+    points = []
+    hud_transition.clear()
+    for wp in get_pc().WorldInfo.GRI.ActiveWaypoints:
+        actor, loc = wp.WaypointActor, wp.WaypointLocation
+        if actor is None and loc.X == loc.Y == loc.Z == 0:
+            continue
+        objective = wp.WaypointObjective
+        unrealsdk.logging.info(f"[Trainer] HUD waypoint {actor.Name if actor else None} "
+                               f"{objective.Name if objective else None} transition={wp.bCanTransition} "
+                               f"at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
+        if wp.bCanTransition and actor is not None:
+            hud_transition.append(actor)
+            continue
+        points.append((f"HUD {objective.Name if objective else actor.Name if actor else 'marker'}",
+                       actor.Location if actor is not None else loc))
+    if not points and not hud_transition:
+        unrealsdk.logging.info("[Trainer] HUD has no active waypoints")
+    return [] if hud_transition else points
 
 
 def waypoint_owners(mission) -> list:
@@ -576,7 +581,7 @@ def tp_quest(_) -> None:
         return
     # We're in the quest's main map but its step is next door (only an exit is signposted), e.g.
     # Southern Shelf vs Southern Shelf Bay: go through that exit.
-    exits = signpost_exits(waypoint_owners(mission))
+    exits = list(hud_transition) or signpost_exits(waypoint_owners(mission))
     dest = exit_destination(exits[0]) if exits else None
     if dest is not None:
         travel(mission, dest, f"exit {exits[0].Name} ->")
