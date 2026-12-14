@@ -444,11 +444,19 @@ def quest_markers(mission) -> list[tuple[str, object]]:
     objects, and WillowWaypoint actors linked to an objective.
     """
     tracker = get_pc().WorldInfo.GRI.MissionTracker
-    if ready_to_turn_in(mission):  # only the NPC: old objective markers would pull you back
+    if ready_to_turn_in(mission):  # not WillowWaypoints: old objective markers would pull you back
         # IconHelper_Directors' ActionableMissionDefinition was None for Dr. Zed (2026-12-14), so
         # read each quest NPC's MissionDirectives (the quests it starts/ends) instead.
-        return [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
+        npcs = [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
                 if npc is not None and ends_mission(npc, mission)]
+        if npcs:
+            return npcs
+        # No NPC lists it (Southern Shelf's M_Ep2b_Henchman, 2026-12-14): use the game's own
+        # markers for the quest, unless they're only exit signposts.
+        owners = waypoint_owners(mission)
+        unrealsdk.logging.info(f"[Trainer] {mission.Name}: no turn-in NPC listed, turn in at "
+                               f"{mission.MissionTurnInLocation}; markers {[o.Name for o in owners]}")
+        return [] if signpost_exits(owners) else [(f"turn in: {o.Name}", o.Location) for o in owners]
     found = []
     owners = waypoint_owners(mission)
     # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
