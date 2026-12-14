@@ -406,9 +406,8 @@ def tp_level_transition(_) -> None:
 
 
 # --- Quest teleport ----------------------------------------------------------
-# The selected quest is MissionTracker.ActiveMission. Its map markers are WillowWaypoint actors placed
-# in each map and linked to one of the quest's objectives (WaypointInfo.LinkedObjective), so only the
-# current map's markers exist. The quest's map is MissionDefinition.TravelStation (its turn-in map is
+# The selected quest is MissionTracker.ActiveMission; its markers (see quest_markers) only exist
+# for the current map. The quest's map is MissionDefinition.TravelStation (its turn-in map is
 # TurnInStation), both FastTravelStationDefinitions (found by probing in game 2026-12-14). Cross-map
 # travel is ServerTeleportPlayerToStation(<definition>), as other SDK mods do.
 quest_marker_index = -1
@@ -418,27 +417,54 @@ def active_mission():
     return get_pc().WorldInfo.GRI.MissionTracker.ActiveMission
 
 
-def quest_waypoints(mission) -> list:
+def ready_to_turn_in(mission) -> bool:
+    # GetMissionStatus returns a plain int (3 for a quest ready to hand in, seen 2026-12-14).
+    try:
+        status = get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission)
+        ms = unrealsdk.find_enum("EMissionStatus")
+        return status in (ms.MS_RequiredObjectivesComplete, ms.MS_ReadyToTurnIn)
+    except Exception as ex:
+        unrealsdk.logging.warning(f"[Trainer] quest status unknown: {ex!r}")
+        return False
+
+
+def quest_markers(mission) -> list[tuple[str, object]]:
+    """(label, location) of every marker of this quest in the current map.
+
+    The tracker keeps three kinds (seen in game 2026-12-14): IconHelper_Directors = quest NPCs with
+    the quest you can hand in to them (the turn-in marker), MissionWaypoints = waypoint components on
+    objects, and WillowWaypoint actors linked to an objective.
+    """
+    tracker = get_pc().WorldInfo.GRI.MissionTracker
+    if ready_to_turn_in(mission):
+        npcs = [(f"turn in: {d.Director.Name}", d.Location) for d in tracker.IconHelper_Directors
+                if d.Director is not None and d.ActionableMissionDefinition == mission]
+        if npcs:
+            return npcs
     found = []
+    for entry in tracker.MissionWaypoints:
+        if entry.Mission == mission:
+            found += [(comp.Owner.Name, comp.Owner.Location) for comp in entry.Waypoints
+                      if comp is not None and comp.Owner is not None]
     for wp in unrealsdk.find_all("WillowWaypoint", exact=False):
         objective = getattr(getattr(wp, "WaypointInfo", None), "LinkedObjective", None)
         if objective is not None and objective.Outer == mission:
-            found.append(wp)
+            found.append((objective.Name, wp.Location))
     return found
 
 
 def jump_to_marker(mission) -> bool:
     global quest_marker_index
-    markers = quest_waypoints(mission)
+    markers = quest_markers(mission)
     if not markers:
         return False
     quest_marker_index = (quest_marker_index + 1) % len(markers)
-    wp = markers[quest_marker_index]
-    loc = wp.Location
+    label, loc = markers[quest_marker_index]
     pc = get_pc()
-    pc.NoFailSetPawnLocation(pc.Pawn, unrealsdk.make_struct("Vector", X=loc.X, Y=loc.Y, Z=loc.Z + 100))
+    # Land beside it, not inside the NPC/object. ponytail: fixed offset, can clip a wall.
+    pc.NoFailSetPawnLocation(pc.Pawn, unrealsdk.make_struct("Vector", X=loc.X + 120, Y=loc.Y, Z=loc.Z + 100))
     unrealsdk.logging.info(f"[Trainer] quest marker {quest_marker_index + 1}/{len(markers)}: "
-                           f"{wp.WaypointInfo.LinkedObjective.Name} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
+                           f"{label} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
     hud(f"Quest marker {quest_marker_index + 1}/{len(markers)}")
     return True
 
@@ -454,17 +480,8 @@ def tp_quest_marker(_) -> None:
 
 
 def quest_station(mission):
-    # Finished quests go to the turn-in map. GetMissionStatus returns a plain int (3 for a quest
-    # ready to hand in, seen 2026-12-14); compare against the game's own enum. On any failure we
-    # fall back to the quest's own map.
-    try:
-        status = get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission)
-        unrealsdk.logging.info(f"[Trainer] quest {mission.Name} status {status}")
-        ms = unrealsdk.find_enum("EMissionStatus")
-        if status in (ms.MS_RequiredObjectivesComplete, ms.MS_ReadyToTurnIn):
-            return mission.TurnInStation or mission.TravelStation, "turn-in"
-    except Exception as ex:
-        unrealsdk.logging.warning(f"[Trainer] quest status unknown: {ex!r}")
+    if ready_to_turn_in(mission):
+        return mission.TurnInStation or mission.TravelStation, "turn-in"
     return mission.TravelStation, "quest"
 
 
@@ -508,12 +525,7 @@ def quest_arrival_tick(pc, _args, _ret, _func) -> None:
     elif arrival["ticks"] >= 600:
         arrival.clear()
         hud("No quest marker in this map")
-        # Turn-in NPCs may not be waypoints: log where the tracker keeps directors, for a next step.
-        tracker = pc.WorldInfo.GRI.MissionTracker
-        for prop in tracker.Class._properties():
-            name = str(prop.Name)
-            if "director" in name.lower() or "waypoint" in name.lower():
-                unrealsdk.logging.misc(f"[Trainer] tracker.{name} = {str(getattr(tracker, name))[:300]}")
+        unrealsdk.logging.info(f"[Trainer] no marker for {mission.Name} after arriving")
 
 
 @keybind("Teleport: Quest Marker", "NumPadFour")
