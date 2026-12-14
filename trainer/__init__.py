@@ -436,11 +436,9 @@ def quest_markers(mission) -> list[tuple[str, object]]:
     objects, and WillowWaypoint actors linked to an objective.
     """
     tracker = get_pc().WorldInfo.GRI.MissionTracker
-    if ready_to_turn_in(mission):
-        npcs = [(f"turn in: {d.Director.Name}", d.Location) for d in tracker.IconHelper_Directors
+    if ready_to_turn_in(mission):  # only the NPC: old objective markers would pull you back
+        return [(f"turn in: {d.Director.Name}", d.Location) for d in tracker.IconHelper_Directors
                 if d.Director is not None and d.ActionableMissionDefinition == mission]
-        if npcs:
-            return npcs
     found = []
     for entry in tracker.MissionWaypoints:
         if entry.Mission == mission:
@@ -469,35 +467,28 @@ def jump_to_marker(mission) -> bool:
     return True
 
 
-@ButtonOption("Teleport: Quest Marker", description="Jump to the selected quest's marker in this map. "
-              "Press again for its next marker.")
-def tp_quest_marker(_) -> None:
-    mission = active_mission()
-    if mission is None:
-        hud("No quest selected")
-    elif not jump_to_marker(mission):
-        hud("Quest marker isn't in this map")
-
-
 def quest_station(mission):
     if ready_to_turn_in(mission):
         return mission.TurnInStation or mission.TravelStation, "turn-in"
     return mission.TravelStation, "quest"
 
 
-@ButtonOption("Teleport: Quest Map", description="Travel to the selected quest's map (its fast travel "
-              "station), even one you haven't found. Already there: jump to the quest marker.")
-def tp_quest_map(_) -> None:
+@ButtonOption("Teleport: Quest", description="Go to the selected quest's marker (or its turn-in NPC). "
+              "If it's in another map, travel there first, even one you haven't found. "
+              "Press again for the quest's next marker.")
+def tp_quest(_) -> None:
     mission = active_mission()
     if mission is None:
         hud("No quest selected")
+        return
+    if jump_to_marker(mission):  # a marker in this map means we're already in the right place
         return
     station, kind = quest_station(mission)
     if station is None:
         hud("This quest has no map station")
         return
-    here = any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation"))
-    if here and jump_to_marker(mission):
+    if any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation")):
+        hud("No quest marker in this map")
         return
     pc = get_pc()
     unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
@@ -528,14 +519,9 @@ def quest_arrival_tick(pc, _args, _ret, _func) -> None:
         unrealsdk.logging.info(f"[Trainer] no marker for {mission.Name} after arriving")
 
 
-@keybind("Teleport: Quest Marker", "NumPadFour")
-def quest_marker_key() -> None:
-    tp_quest_marker.on_press(tp_quest_marker)
-
-
-@keybind("Teleport: Quest Map", "NumPadFive")
-def quest_map_key() -> None:
-    tp_quest_map.on_press(tp_quest_map)
+@keybind("Teleport: Quest", "NumPadFive")
+def quest_key() -> None:
+    tp_quest.on_press(tp_quest)
 
 
 # --- Damage multiplier -------------------------------------------------------
@@ -861,8 +847,8 @@ build_mod(
         GroupedOption("Ghost", [toggle_ghost, ghost_speed]),
         GroupedOption("Actions", [
             kill_all, level_up, add_op_level, revive_self, reset_shops, suicide,
-            tp_fast_travel, tp_level_transition, tp_quest_marker, tp_quest_map,
+            tp_fast_travel, tp_level_transition, tp_quest,
         ]),
     ],
-    keybinds=[ghost_key, speed_up, speed_down, quest_marker_key, quest_map_key],
+    keybinds=[ghost_key, speed_up, speed_down, quest_key],
 )
