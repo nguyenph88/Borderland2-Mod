@@ -451,12 +451,20 @@ def quest_markers(mission) -> list[tuple[str, object]]:
                 if npc is not None and ends_mission(npc, mission)]
         if npcs:
             return npcs
-        # No NPC lists it (Southern Shelf's M_Ep2b_Henchman, 2026-12-14): use the game's own
-        # markers for the quest, unless they're only exit signposts.
-        owners = waypoint_owners(mission)
-        unrealsdk.logging.info(f"[Trainer] {mission.Name}: no turn-in NPC listed, turn in at "
-                               f"{mission.MissionTurnInLocation}; markers {[o.Name for o in owners]}")
-        return [] if signpost_exits(owners) else [(f"turn in: {o.Name}", o.Location) for o in owners]
+        # No NPC lists it (M_Ep2b_Henchman, 2026-12-14: turn in at "Sir Hammerlock", who isn't in
+        # MissionDirectors; the quest's waypoints there were old objectives). Match the NPC by the
+        # quest's turn-in name against each pawn's dialog name tag (DialogName_Hammerlock).
+        words = [w.lower() for w in str(mission.MissionTurnInLocation).replace(".", " ").split() if len(w) > 3]
+        found = []
+        pawn = get_pc().WorldInfo.PawnList  # not find_all: that crashed the game on pawns
+        while pawn is not None:
+            tag = str(getattr(getattr(pawn, "CurrentNameTag", None), "Name", "")).lower()
+            if tag and any(w in tag for w in words):
+                found.append((f"turn in: {tag}", pawn.Location))
+            pawn = pawn.NextPawn
+        unrealsdk.logging.info(f"[Trainer] {mission.Name}: turn in at {mission.MissionTurnInLocation}, "
+                               f"by name found {[f[0] for f in found]}")
+        return found
     found = []
     owners = waypoint_owners(mission)
     # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
