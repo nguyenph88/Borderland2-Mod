@@ -491,7 +491,9 @@ def hud_waypoints() -> list[tuple[str, object]]:
         unrealsdk.logging.info(f"[Trainer] HUD waypoint {actor.Name if actor else None} "
                                f"{objective.Name if objective else None} transition={wp.bCanTransition} "
                                f"at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
-        if wp.bCanTransition and actor is not None:
+        # bCanTransition isn't "map exit": Hammerlock's turn-in marker (a WillowInteractiveObject)
+        # had it too (2026-12-14). Only a travel station is an exit.
+        if actor is not None and "TravelStation" in str(actor.Class.Name):
             hud_transition.append(actor)
             continue
         points.append((f"HUD {objective.Name if objective else actor.Name if actor else 'marker'}",
