@@ -408,9 +408,9 @@ def tp_level_transition(_) -> None:
 # --- Quest teleport ----------------------------------------------------------
 # The selected quest is MissionTracker.ActiveMission. Its map markers are WillowWaypoint actors placed
 # in each map and linked to one of the quest's objectives (WaypointInfo.LinkedObjective), so only the
-# current map's markers exist. Which OTHER map a quest is in is not known yet: "Quest Map" logs what
-# the game holds (Plugins\unrealsdk.log, MISC lines) so that field can be found. Cross-map travel
-# itself is ServerTeleportPlayerToStation(<Fast/LevelTravelStationDefinition>), as other SDK mods do.
+# current map's markers exist. The quest's map is MissionDefinition.TravelStation (its turn-in map is
+# TurnInStation), both FastTravelStationDefinitions (found by probing in game 2026-12-14). Cross-map
+# travel is ServerTeleportPlayerToStation(<definition>), as other SDK mods do.
 quest_marker_index = -1
 
 
@@ -427,22 +427,11 @@ def quest_waypoints(mission) -> list:
     return found
 
 
-def dist(a, b) -> float:
-    return math.dist((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
-
-
-@ButtonOption("Teleport: Quest Marker", description="Jump to the selected quest's marker in this map. "
-              "Press again for its next marker.")
-def tp_quest_marker(_) -> None:
+def jump_to_marker(mission) -> bool:
     global quest_marker_index
-    mission = active_mission()
-    if mission is None:
-        hud("No quest selected")
-        return
     markers = quest_waypoints(mission)
     if not markers:
-        hud("Quest marker isn't in this map")
-        return
+        return False
     quest_marker_index = (quest_marker_index + 1) % len(markers)
     wp = markers[quest_marker_index]
     loc = wp.Location
@@ -451,45 +440,47 @@ def tp_quest_marker(_) -> None:
     unrealsdk.logging.info(f"[Trainer] quest marker {quest_marker_index + 1}/{len(markers)}: "
                            f"{wp.WaypointInfo.LinkedObjective.Name} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
     hud(f"Quest marker {quest_marker_index + 1}/{len(markers)}")
+    return True
 
 
-def log_props(label: str, obj) -> None:
-    # MISC = log file only; one short line per property (long info lines froze the console).
-    for prop in obj.Class._properties():
-        try:
-            value = str(getattr(obj, str(prop.Name)))
-        except Exception as ex:
-            value = repr(ex)
-        unrealsdk.logging.misc(f"[Trainer] {label}.{prop.Name} = {value[:200]}")
+@ButtonOption("Teleport: Quest Marker", description="Jump to the selected quest's marker in this map. "
+              "Press again for its next marker.")
+def tp_quest_marker(_) -> None:
+    mission = active_mission()
+    if mission is None:
+        hud("No quest selected")
+    elif not jump_to_marker(mission):
+        hud("Quest marker isn't in this map")
 
 
-@ButtonOption("Teleport: Quest Map (probe)", description="Not finished: logs which map the selected "
-              "quest is in so the real button can be built.")
+def quest_station(mission):
+    # Finished quests go to the turn-in map. ponytail: status read by enum name, unverified in game;
+    # on any failure we fall back to the quest's own map.
+    try:
+        status = str(get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission))
+        if "ReadyToTurnIn" in status or "RequiredObjectivesComplete" in status:
+            return mission.TurnInStation or mission.TravelStation, "turn-in"
+    except Exception as ex:
+        unrealsdk.logging.warning(f"[Trainer] quest status unknown: {ex!r}")
+    return mission.TravelStation, "quest"
+
+
+@ButtonOption("Teleport: Quest Map", description="Travel to the selected quest's map (its fast travel "
+              "station), even one you haven't found. Already there: jump to the quest marker.")
 def tp_quest_map(_) -> None:
     mission = active_mission()
     if mission is None:
         hud("No quest selected")
         return
-    pc = get_pc()
-    log = unrealsdk.logging.misc
-    log(f"[Trainer] ===== quest map probe: {mission} in {pc.WorldInfo.GetMapName(True)}")
-    log_props("mission", mission)
-    for objective in mission.MissionObjectives:
-        log_props(f"objective {objective.Name}", objective)
-    log_props("tracker", pc.WorldInfo.GRI.MissionTracker)
-    stations = [s for cls in ("FastTravelStation", "LevelTravelStation") for s in unrealsdk.find_all(cls)]
-    for wp in quest_waypoints(mission):
-        near = min(stations, key=lambda s: dist(s.Location, wp.Location), default=None)
-        where = f"{near.TravelDefinition} {dist(near.Location, wp.Location):.0f}u away" if near else "no station"
-        log(f"[Trainer] quest waypoint {wp} -> {wp.WaypointInfo.LinkedObjective.Name}, nearest station {where}")
-    for cls in ("FastTravelStationDefinition", "LevelTravelStationDefinition"):
-        defs = [d for d in unrealsdk.find_all(cls) if not str(d.Name).startswith("Default__")]
-        log(f"[Trainer] {len(defs)} loaded {cls}")
-        for d in defs:
-            log(f"[Trainer]   {d}")
-        if defs:
-            log_props(cls, defs[0])
-    hud("Logged quest info, tell Claude to check")
+    station, kind = quest_station(mission)
+    if station is None:
+        hud("This quest has no map station")
+        return
+    here = any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation"))
+    if here and jump_to_marker(mission):
+        return
+    unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
+    get_pc().ServerTeleportPlayerToStation(station)
 
 
 @keybind("Teleport: Quest Marker", "NumPadFour")
@@ -497,7 +488,7 @@ def quest_marker_key() -> None:
     tp_quest_marker.on_press(tp_quest_marker)
 
 
-@keybind("Quest Map Probe", "NumPadFive")
+@keybind("Teleport: Quest Map", "NumPadFive")
 def quest_map_key() -> None:
     tp_quest_map.on_press(tp_quest_map)
 
