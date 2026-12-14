@@ -454,12 +454,14 @@ def tp_quest_marker(_) -> None:
 
 
 def quest_station(mission):
-    # Finished quests go to the turn-in map. ponytail: status read by enum name, unverified in game;
-    # on any failure we fall back to the quest's own map.
+    # Finished quests go to the turn-in map. GetMissionStatus returns a plain int (3 for a quest
+    # ready to hand in, seen 2026-12-14); compare against the game's own enum. On any failure we
+    # fall back to the quest's own map.
     try:
-        status = str(get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission))
+        status = get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission)
         unrealsdk.logging.info(f"[Trainer] quest {mission.Name} status {status}")
-        if "ReadyToTurnIn" in status or "RequiredObjectivesComplete" in status:
+        ms = unrealsdk.find_enum("EMissionStatus")
+        if status in (ms.MS_RequiredObjectivesComplete, ms.MS_ReadyToTurnIn):
             return mission.TurnInStation or mission.TravelStation, "turn-in"
     except Exception as ex:
         unrealsdk.logging.warning(f"[Trainer] quest status unknown: {ex!r}")
