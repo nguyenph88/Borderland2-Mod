@@ -405,6 +405,93 @@ def tp_level_transition(_) -> None:
     teleport_next("LevelTravelStation")
 
 
+# --- Quest teleport ----------------------------------------------------------
+# The selected quest is MissionTracker.ActiveMission. Its map markers are WillowWaypoint actors placed
+# in each map and linked to one of the quest's objectives (WaypointInfo.LinkedObjective), so only the
+# current map's markers exist. Which OTHER map a quest is in is not known yet: "Quest Map" logs what
+# the game holds (Plugins\unrealsdk.log, MISC lines) so that field can be found. Cross-map travel
+# itself is ServerTeleportPlayerToStation(<Fast/LevelTravelStationDefinition>), as other SDK mods do.
+quest_marker_index = -1
+
+
+def active_mission():
+    return get_pc().WorldInfo.GRI.MissionTracker.ActiveMission
+
+
+def quest_waypoints(mission) -> list:
+    found = []
+    for wp in unrealsdk.find_all("WillowWaypoint", exact=False):
+        objective = getattr(getattr(wp, "WaypointInfo", None), "LinkedObjective", None)
+        if objective is not None and objective.Outer == mission:
+            found.append(wp)
+    return found
+
+
+def dist(a, b) -> float:
+    return math.dist((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
+
+
+@ButtonOption("Teleport: Quest Marker", description="Jump to the selected quest's marker in this map. "
+              "Press again for its next marker.")
+def tp_quest_marker(_) -> None:
+    global quest_marker_index
+    mission = active_mission()
+    if mission is None:
+        hud("No quest selected")
+        return
+    markers = quest_waypoints(mission)
+    if not markers:
+        hud("Quest marker isn't in this map")
+        return
+    quest_marker_index = (quest_marker_index + 1) % len(markers)
+    wp = markers[quest_marker_index]
+    loc = wp.Location
+    pc = get_pc()
+    pc.NoFailSetPawnLocation(pc.Pawn, unrealsdk.make_struct("Vector", X=loc.X, Y=loc.Y, Z=loc.Z + 100))
+    unrealsdk.logging.info(f"[Trainer] quest marker {quest_marker_index + 1}/{len(markers)}: "
+                           f"{wp.WaypointInfo.LinkedObjective.Name} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
+    hud(f"Quest marker {quest_marker_index + 1}/{len(markers)}")
+
+
+def log_props(label: str, obj) -> None:
+    # MISC = log file only; one short line per property (long info lines froze the console).
+    for prop in obj.Class._properties():
+        try:
+            value = str(getattr(obj, str(prop.Name)))
+        except Exception as ex:
+            value = repr(ex)
+        unrealsdk.logging.misc(f"[Trainer] {label}.{prop.Name} = {value[:200]}")
+
+
+@ButtonOption("Teleport: Quest Map (probe)", description="Not finished: logs which map the selected "
+              "quest is in so the real button can be built.")
+def tp_quest_map(_) -> None:
+    mission = active_mission()
+    if mission is None:
+        hud("No quest selected")
+        return
+    pc = get_pc()
+    log = unrealsdk.logging.misc
+    log(f"[Trainer] ===== quest map probe: {mission} in {pc.WorldInfo.GetMapName(True)}")
+    log_props("mission", mission)
+    for objective in mission.MissionObjectives:
+        log_props(f"objective {objective.Name}", objective)
+    log_props("tracker", pc.WorldInfo.GRI.MissionTracker)
+    stations = [s for cls in ("FastTravelStation", "LevelTravelStation") for s in unrealsdk.find_all(cls)]
+    for wp in quest_waypoints(mission):
+        near = min(stations, key=lambda s: dist(s.Location, wp.Location), default=None)
+        where = f"{near.TravelDefinition} {dist(near.Location, wp.Location):.0f}u away" if near else "no station"
+        log(f"[Trainer] quest waypoint {wp} -> {wp.WaypointInfo.LinkedObjective.Name}, nearest station {where}")
+    for cls in ("FastTravelStationDefinition", "LevelTravelStationDefinition"):
+        defs = [d for d in unrealsdk.find_all(cls) if not str(d.Name).startswith("Default__")]
+        log(f"[Trainer] {len(defs)} loaded {cls}")
+        for d in defs:
+            log(f"[Trainer]   {d}")
+        if defs:
+            log_props(cls, defs[0])
+    hud("Logged quest info, tell Claude to check")
+
+
 # --- Damage multiplier -------------------------------------------------------
 # pyunrealsdk doesn't reliably let a hook rewrite TakeDamage's args, so instead of changing the
 # incoming number we measure the health the hit removed and remove extra to match the multiplier.
@@ -728,7 +815,7 @@ build_mod(
         GroupedOption("Ghost", [toggle_ghost, ghost_speed]),
         GroupedOption("Actions", [
             kill_all, level_up, add_op_level, revive_self, reset_shops, suicide,
-            tp_fast_travel, tp_level_transition,
+            tp_fast_travel, tp_level_transition, tp_quest_marker, tp_quest_map,
         ]),
     ],
     keybinds=[ghost_key, speed_up, speed_down],
