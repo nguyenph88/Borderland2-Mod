@@ -450,10 +450,13 @@ def quest_markers(mission) -> list[tuple[str, object]]:
         return [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
                 if npc is not None and ends_mission(npc, mission)]
     found = []
-    for entry in tracker.MissionWaypoints:
-        if entry.Mission == mission:
-            found += [(comp.Owner.Name, comp.Owner.Location) for comp in entry.Waypoints
-                      if comp is not None and comp.Owner is not None]
+    owners = [comp.Owner for entry in tracker.MissionWaypoints if entry.Mission == mission
+              for comp in entry.Waypoints if comp is not None and comp.Owner is not None]
+    # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
+    # Sanctuary's exit to Three Horns plus Hammerlock). Then every marker here is a signpost.
+    if any("TravelStation" in str(o.Class.Name) for o in owners):
+        return []
+    found += [(o.Name, o.Location) for o in owners]
     for wp in unrealsdk.find_all("WillowWaypoint", exact=False):
         objective = getattr(getattr(wp, "WaypointInfo", None), "LinkedObjective", None)
         if objective is not None and objective.Outer == mission:
@@ -475,26 +478,6 @@ def jump_to_marker(mission) -> bool:
                            f"{label} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
     hud(f"Quest marker {quest_marker_index + 1}/{len(markers)}")
     return True
-
-
-def log_directors(mission) -> None:
-    # Temporary probe (2026-12-14): the turn-in NPC wasn't found via IconHelper_Directors'
-    # ActionableMissionDefinition. Log what each quest NPC holds, to find its full quest list.
-    log = unrealsdk.logging.misc
-    tracker = get_pc().WorldInfo.GRI.MissionTracker
-    log(f"[Trainer] ===== directors probe for {mission.Name}, turn-in at {mission.MissionTurnInLocation}")
-    for d in tracker.IconHelper_Directors:
-        if d.Director is not None:
-            log(f"[Trainer] icon {d.Director.Name}: actionable={d.ActionableMissionDefinition} "
-                f"more={d.bHasMoreActionableMissions} begins={d.bBegins} ends={d.bEnds}")
-    for npc in tracker.MissionDirectors:
-        defn = getattr(npc, "MissionDirectives", None) if npc is not None else None
-        if defn is None:
-            continue
-        log(f"[Trainer] director {npc.Name} {npc.CurrentNameTag}: fields "
-            f"{[str(p.Name) for p in defn.Class._properties()][:12]}")
-        for entry in getattr(defn, "MissionDirectives", None) or []:
-            log(f"[Trainer]   {str(entry)[:250]}")
 
 
 def quest_station(mission):
@@ -519,7 +502,7 @@ def tp_quest(_) -> None:
         return
     if any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation")):
         hud("No quest marker in this map")
-        log_directors(mission)
+        unrealsdk.logging.info(f"[Trainer] {mission.Name}: in its station's map but no marker here")
         return
     pc = get_pc()
     unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
@@ -548,7 +531,6 @@ def quest_arrival_tick(pc, _args, _ret, _func) -> None:
         arrival.clear()
         hud("No quest marker in this map")
         unrealsdk.logging.info(f"[Trainer] no marker for {mission.Name} after arriving")
-        log_directors(mission)
 
 
 @keybind("Teleport: Quest", "NumPadFive")
