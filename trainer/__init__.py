@@ -467,6 +467,29 @@ def jump_to_marker(mission) -> bool:
     return True
 
 
+def log_directors(mission) -> None:
+    # Temporary probe (2026-12-14): the turn-in NPC wasn't found via IconHelper_Directors'
+    # ActionableMissionDefinition. Log what each quest NPC holds, to find its full quest list.
+    log = unrealsdk.logging.misc
+    tracker = get_pc().WorldInfo.GRI.MissionTracker
+    log(f"[Trainer] ===== directors probe for {mission.Name}, turn-in at {mission.MissionTurnInLocation}")
+    for d in tracker.IconHelper_Directors:
+        if d.Director is not None:
+            log(f"[Trainer] icon {d.Director.Name}: actionable={d.ActionableMissionDefinition} "
+                f"more={d.bHasMoreActionableMissions} begins={d.bBegins} ends={d.bEnds}")
+    for pawn in tracker.MissionDirectors:
+        if pawn is None:
+            continue
+        for prop in pawn.Class._properties():
+            name = str(prop.Name)
+            if any(w in name.lower() for w in ("mission", "director", "dialog", "name")):
+                try:
+                    value = str(getattr(pawn, name))
+                except Exception as ex:
+                    value = repr(ex)
+                log(f"[Trainer] director {pawn.Name}.{name} = {value[:250]}")
+
+
 def quest_station(mission):
     if ready_to_turn_in(mission):
         return mission.TurnInStation or mission.TravelStation, "turn-in"
@@ -489,6 +512,7 @@ def tp_quest(_) -> None:
         return
     if any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation")):
         hud("No quest marker in this map")
+        log_directors(mission)
         return
     pc = get_pc()
     unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
@@ -517,6 +541,7 @@ def quest_arrival_tick(pc, _args, _ret, _func) -> None:
         arrival.clear()
         hud("No quest marker in this map")
         unrealsdk.logging.info(f"[Trainer] no marker for {mission.Name} after arriving")
+        log_directors(mission)
 
 
 @keybind("Teleport: Quest", "NumPadFive")
