@@ -482,8 +482,38 @@ def tp_quest_map(_) -> None:
     here = any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation"))
     if here and jump_to_marker(mission):
         return
+    pc = get_pc()
     unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
-    get_pc().ServerTeleportPlayerToStation(station)
+    arrival.update(mission=mission, start=str(pc.WorldInfo.GetMapName(True)), ticks=0)
+    pc.ServerTeleportPlayerToStation(station)
+
+
+# After a quest-map trip, jump on to the quest marker once the new map's markers exist.
+# ponytail: polls every ~0.5 s for ~10 s after the map changes, then gives up.
+arrival: dict = {}
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def quest_arrival_tick(pc, _args, _ret, _func) -> None:
+    global quest_marker_index
+    if not arrival or pc.Pawn is None or str(pc.WorldInfo.GetMapName(True)) == arrival["start"]:
+        return
+    arrival["ticks"] += 1
+    if arrival["ticks"] % 30:
+        return
+    mission = arrival["mission"]
+    quest_marker_index = -1
+    if jump_to_marker(mission):
+        arrival.clear()
+    elif arrival["ticks"] >= 600:
+        arrival.clear()
+        hud("No quest marker in this map")
+        # Turn-in NPCs may not be waypoints: log where the tracker keeps directors, for a next step.
+        tracker = pc.WorldInfo.GRI.MissionTracker
+        for prop in tracker.Class._properties():
+            name = str(prop.Name)
+            if "director" in name.lower() or "waypoint" in name.lower():
+                unrealsdk.logging.misc(f"[Trainer] tracker.{name} = {str(getattr(tracker, name))[:300]}")
 
 
 @keybind("Teleport: Quest Marker", "NumPadFour")
