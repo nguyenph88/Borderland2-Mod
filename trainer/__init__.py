@@ -406,10 +406,9 @@ def tp_level_transition(_) -> None:
 
 
 # --- Quest teleport ----------------------------------------------------------
-# The selected quest is MissionTracker.ActiveMission; its markers (see quest_markers) only exist
-# for the current map. The quest's map is MissionDefinition.TravelStation (its turn-in map is
-# TurnInStation), both FastTravelStationDefinitions (found by probing in game 2026-12-14). Cross-map
-# travel is ServerTeleportPlayerToStation(<definition>), as other SDK mods do.
+# The selected quest is MissionTracker.ActiveMission. Where its step is done: target_map. Getting
+# there: ServerTeleportPlayerToStation(<station definition>) loads that map (PyrexBLJ's Roguelands
+# mod does the same). The marker: what the HUD draws (GRI.ActiveWaypoints).
 quest_marker_index = -1
 
 
@@ -428,125 +427,61 @@ def ready_to_turn_in(mission) -> bool:
         return False
 
 
-def ends_mission(npc, mission) -> bool:
-    # ponytail: struct field names (MissionDirectives[].MissionDefinition / bEndsMission) are from
-    # BL2 data dumps, not yet seen here; a missing bEndsMission counts as "yes".
-    directives = getattr(getattr(npc, "MissionDirectives", None), "MissionDirectives", None) or []
-    return any(getattr(d, "MissionDefinition", None) == mission and getattr(d, "bEndsMission", True)
-               for d in directives)
+def mission_status(mission):
+    for status in get_pc().WorldInfo.GRI.MissionTracker.MissionList:
+        if status.MissionDef == mission:
+            return status
+    return None
 
 
-def quest_markers(mission) -> list[tuple[str, object]]:
-    """(label, location) of every marker of this quest in the current map.
+def target_map(mission) -> tuple[str, object]:
+    """(map name, station or None) where the selected quest's current step is done.
 
-    First choice is what the HUD draws (hud_waypoints). Fallbacks, from the tracker (seen in game
-    2026-12-14): MissionDirectors' MissionDirectives = quest NPCs with
-    the quest you can hand in to them (the turn-in marker), MissionWaypoints = waypoint components on
-    objects, and WillowWaypoint actors linked to an objective.
+    From ZooLSmith/helios-tracker's in-game notes: MissionDefinition.TravelStation is where a
+    quest is GIVEN, not done (that sent us to the wrong maps). Where a step is done:
+    ObjectiveSet/Objective .StationOverride (mostly None), else pc.GetLevelForMission(mission).
+    A quest ready to hand in goes to TurnInStation (None = back at its own TravelStation).
     """
-    tracker = get_pc().WorldInfo.GRI.MissionTracker
-    hud_points = hud_waypoints()
-    if hud_points or hud_transition:  # the HUD knows: trust it over the lists below
-        return hud_points
-    if ready_to_turn_in(mission):  # not WillowWaypoints: old objective markers would pull you back
-        # IconHelper_Directors' ActionableMissionDefinition was None for Dr. Zed (2026-12-14), so
-        # read each quest NPC's MissionDirectives (the quests it starts/ends) instead.
-        npcs = [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
-                if npc is not None and ends_mission(npc, mission)]
-        if npcs:
-            return npcs
-        # Hammerlock (M_Ep2b_Henchman, 2026-12-14) was neither a listed director nor a loaded pawn:
-        # only the HUD waypoints above can find such a turn-in.
-        return []
-    found = []
-    owners = waypoint_owners(mission)
-    # A marker on a map exit is the game's signpost "the quest is in another map" (seen 2026-12-14:
-    # Sanctuary's exit to Three Horns plus Hammerlock). Then every marker here is a signpost.
-    if signpost_exits(owners):
-        return []
-    found += [(o.Name, o.Location) for o in owners]
-    current = current_objectives(mission)
-    for wp in unrealsdk.find_all("WillowWaypoint", exact=False):
-        objective = getattr(getattr(wp, "WaypointInfo", None), "LinkedObjective", None)
-        if objective is not None and objective.Outer == mission and (current is None or objective in current):
-            found.append((objective.Name, wp.Location))
-    return found
+    if ready_to_turn_in(mission):
+        station = mission.TurnInStation or mission.TravelStation
+        return str(station.StationLevelName), station
+    status = mission_status(mission)
+    step = status.ActiveObjectiveSet if status is not None else None
+    if step is not None:
+        for override in [step.StationOverride] + [o.StationOverride for o in step.ObjectiveDefinitions if o is not None]:
+            if override is not None:
+                return str(override.StationLevelName), override
+    return str(get_pc().GetLevelForMission(mission)), None
 
 
-hud_transition: list = []  # exit actors the HUD marks as "go through here" (bCanTransition)
+def station_in(map_name: str):
+    """A station to arrive at in that map, discovered or not: a fast travel station, else an exit
+    that sits in the map (you land at it). Every map's definitions are loaded (helios-tracker:
+    75 stations, 178 exits found by find_all)."""
+    for cls in ("FastTravelStationDefinition", "LevelTravelStationDefinition"):
+        for d in unrealsdk.find_all(cls):
+            if str(d.StationLevelName).lower() == map_name.lower() and not str(d.Name).startswith("Default__"):
+                return d
+    return None
 
 
-def hud_waypoints() -> list[tuple[str, object]]:
-    """What the HUD is drawing right now: GRI.ActiveWaypoints (found 2026-12-14), a fixed array of
-    {WaypointLocation, WaypointActor, WaypointObjective, bCanTransition}; unused slots are zeros.
-    Transition entries (marker on a map exit) go to hud_transition instead, so the caller travels.
-    """
+def hud_markers() -> list[tuple[str, object]]:
+    """What the HUD draws right now: GRI.ActiveWaypoints, a fixed array of {WaypointLocation,
+    WaypointActor, WaypointObjective, bCanTransition}; unused slots are zeros (seen 2026-12-14)."""
     points = []
-    hud_transition.clear()
     for wp in get_pc().WorldInfo.GRI.ActiveWaypoints:
         actor, loc = wp.WaypointActor, wp.WaypointLocation
-        if actor is None and loc.X == loc.Y == loc.Z == 0:
+        if actor is not None:
+            loc = actor.Location
+        elif loc.X == loc.Y == loc.Z == 0:
             continue
-        objective = wp.WaypointObjective
-        unrealsdk.logging.info(f"[Trainer] HUD waypoint {actor.Name if actor else None} "
-                               f"{objective.Name if objective else None} transition={wp.bCanTransition} "
-                               f"at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
-        # bCanTransition isn't "map exit": Hammerlock's turn-in marker (a WillowInteractiveObject)
-        # had it too (2026-12-14). Only a travel station is an exit.
-        if actor is not None and "TravelStation" in str(actor.Class.Name):
-            hud_transition.append(actor)
-            continue
-        points.append((f"HUD {objective.Name if objective else actor.Name if actor else 'marker'}",
-                       actor.Location if actor is not None else loc))
-    if not points and not hud_transition:
-        unrealsdk.logging.info("[Trainer] HUD has no active waypoints")
-    return [] if hud_transition else points
+        points.append((str(actor.Name) if actor is not None else "marker", loc))
+    return points
 
 
-def waypoint_owners(mission) -> list:
-    tracker = get_pc().WorldInfo.GRI.MissionTracker
-    return [comp.Owner for entry in tracker.MissionWaypoints if entry.Mission == mission
-            for comp in entry.Waypoints if comp is not None and comp.Owner is not None]
-
-
-def signpost_exits(owners) -> list:
-    return [o for o in owners if "TravelStation" in str(o.Class.Name)]
-
-
-def exit_destination(exit_actor):
-    """The station on the far side of a map exit. ponytail: field name guessed, logged if wrong."""
-    travel_def = exit_actor.TravelDefinition
-    for name in ("DestinationStationDefinition", "DestinationStation"):
-        if (dest := getattr(travel_def, name, None)) is not None:
-            return dest
-    unrealsdk.logging.warning(f"[Trainer] no destination field on {travel_def}: "
-                              f"{[str(p.Name) for p in travel_def.Class._properties()]}")
-    return None
-
-
-def current_objectives(mission) -> list | None:
-    """Objectives of the quest's current step; None if unknown (then nothing is filtered).
-
-    Every objective's WillowWaypoint sits in the map, finished and future ones too (2026-12-14:
-    a Southern Shelf quest jumped to ObtainShield). ponytail: MissionList[].MissionDef /
-    ActiveObjectiveSet / ObjectiveDefinitions are BL2 field names not yet seen here; the log line
-    below shows whether they resolved.
-    """
-    try:
-        for status in get_pc().WorldInfo.GRI.MissionTracker.MissionList:
-            if status.MissionDef == mission:
-                objectives = list(status.ActiveObjectiveSet.ObjectiveDefinitions)
-                unrealsdk.logging.info(f"[Trainer] {mission.Name} current objectives "
-                                       f"{[o.Name for o in objectives if o is not None]}")
-                return objectives
-    except Exception as ex:
-        unrealsdk.logging.warning(f"[Trainer] current objectives unknown: {ex!r}")
-    return None
-
-
-def jump_to_marker(mission) -> bool:
+def jump_to_hud_marker() -> bool:
     global quest_marker_index
-    markers = quest_markers(mission)
+    markers = hud_markers()
     if not markers:
         return False
     quest_marker_index = (quest_marker_index + 1) % len(markers)
@@ -560,47 +495,32 @@ def jump_to_marker(mission) -> bool:
     return True
 
 
-def quest_station(mission):
-    if ready_to_turn_in(mission):
-        return mission.TurnInStation or mission.TravelStation, "turn-in"
-    return mission.TravelStation, "quest"
-
-
-@ButtonOption("Teleport: Quest", description="Go to the selected quest's marker (or its turn-in NPC). "
-              "If it's in another map, travel there first, even one you haven't found. "
-              "Press again for the quest's next marker.")
+@ButtonOption("Teleport: Quest", description="Go to the selected quest's marker. If its step is in "
+              "another map, travel there first (even one you haven't found), then to the marker. "
+              "Press again for the next marker.")
 def tp_quest(_) -> None:
     mission = active_mission()
     if mission is None:
         hud("No quest selected")
         return
-    if jump_to_marker(mission):  # a marker in this map means we're already in the right place
-        return
-    station, kind = quest_station(mission)
-    here = station is not None and any(s.TravelDefinition == station for s in unrealsdk.find_all("FastTravelStation"))
-    if station is not None and not here:
-        travel(mission, station, kind)
-        return
-    # We're in the quest's main map but its step is next door (only an exit is signposted), e.g.
-    # Southern Shelf vs Southern Shelf Bay: go through that exit.
-    exits = list(hud_transition) or signpost_exits(waypoint_owners(mission))
-    dest = exit_destination(exits[0]) if exits else None
-    if dest is not None:
-        travel(mission, dest, f"exit {exits[0].Name} ->")
-        return
-    hud("No quest marker in this map")
-    unrealsdk.logging.info(f"[Trainer] {mission.Name}: no marker here ({kind}, station "
-                           f"{station.Name if station else None}, here={here}, exits={len(exits)})")
-
-
-def travel(mission, station, kind: str) -> None:
     pc = get_pc()
-    unrealsdk.logging.info(f"[Trainer] quest map: {mission.Name} -> {kind} station {station.Name}")
-    arrival.update(mission=mission, start=str(pc.WorldInfo.GetMapName(True)), ticks=0)
+    here = str(pc.WorldInfo.GetMapName(True))
+    map_name, station = target_map(mission)
+    unrealsdk.logging.info(f"[Trainer] quest {mission.Name}: step in {map_name!r}, you're in {here!r}")
+    if not map_name or map_name.lower() == here.lower():
+        if not jump_to_hud_marker():
+            hud("No quest marker showing")
+        return
+    station = station or station_in(map_name)
+    if station is None:
+        hud(f"No station found in {map_name}")
+        return
+    unrealsdk.logging.info(f"[Trainer] quest travel -> {station.Name} ({station.StationLevelName})")
+    arrival.update(start=here, ticks=0)
     pc.ServerTeleportPlayerToStation(station)
 
 
-# After a quest-map trip, jump on to the quest marker once the new map's markers exist.
+# After a quest trip, jump on to the HUD marker once the new map shows it.
 # ponytail: polls every ~0.5 s for ~10 s after the map changes, then gives up.
 arrival: dict = {}
 
@@ -613,14 +533,13 @@ def quest_arrival_tick(pc, _args, _ret, _func) -> None:
     arrival["ticks"] += 1
     if arrival["ticks"] % 30:
         return
-    mission = arrival["mission"]
     quest_marker_index = -1
-    if jump_to_marker(mission):
+    if jump_to_hud_marker():
         arrival.clear()
     elif arrival["ticks"] >= 600:
         arrival.clear()
-        hud("No quest marker in this map")
-        unrealsdk.logging.info(f"[Trainer] no marker for {mission.Name} after arriving")
+        hud("No quest marker showing")
+        unrealsdk.logging.info("[Trainer] no HUD marker after arriving")
 
 
 @keybind("Teleport: Quest", "NumPadFive")
