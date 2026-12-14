@@ -428,6 +428,14 @@ def ready_to_turn_in(mission) -> bool:
         return False
 
 
+def ends_mission(npc, mission) -> bool:
+    # ponytail: struct field names (MissionDirectives[].MissionDefinition / bEndsMission) are from
+    # BL2 data dumps, not yet seen here; a missing bEndsMission counts as "yes".
+    directives = getattr(getattr(npc, "MissionDirectives", None), "MissionDirectives", None) or []
+    return any(getattr(d, "MissionDefinition", None) == mission and getattr(d, "bEndsMission", True)
+               for d in directives)
+
+
 def quest_markers(mission) -> list[tuple[str, object]]:
     """(label, location) of every marker of this quest in the current map.
 
@@ -437,8 +445,10 @@ def quest_markers(mission) -> list[tuple[str, object]]:
     """
     tracker = get_pc().WorldInfo.GRI.MissionTracker
     if ready_to_turn_in(mission):  # only the NPC: old objective markers would pull you back
-        return [(f"turn in: {d.Director.Name}", d.Location) for d in tracker.IconHelper_Directors
-                if d.Director is not None and d.ActionableMissionDefinition == mission]
+        # IconHelper_Directors' ActionableMissionDefinition was None for Dr. Zed (2026-12-14), so
+        # read each quest NPC's MissionDirectives (the quests it starts/ends) instead.
+        return [(f"turn in: {npc.Name}", npc.Location) for npc in tracker.MissionDirectors
+                if npc is not None and ends_mission(npc, mission)]
     found = []
     for entry in tracker.MissionWaypoints:
         if entry.Mission == mission:
@@ -477,17 +487,14 @@ def log_directors(mission) -> None:
         if d.Director is not None:
             log(f"[Trainer] icon {d.Director.Name}: actionable={d.ActionableMissionDefinition} "
                 f"more={d.bHasMoreActionableMissions} begins={d.bBegins} ends={d.bEnds}")
-    for pawn in tracker.MissionDirectors:
-        if pawn is None:
+    for npc in tracker.MissionDirectors:
+        defn = getattr(npc, "MissionDirectives", None) if npc is not None else None
+        if defn is None:
             continue
-        for prop in pawn.Class._properties():
-            name = str(prop.Name)
-            if any(w in name.lower() for w in ("mission", "director", "dialog", "name")):
-                try:
-                    value = str(getattr(pawn, name))
-                except Exception as ex:
-                    value = repr(ex)
-                log(f"[Trainer] director {pawn.Name}.{name} = {value[:250]}")
+        log(f"[Trainer] director {npc.Name} {npc.CurrentNameTag}: fields "
+            f"{[str(p.Name) for p in defn.Class._properties()][:12]}")
+        for entry in getattr(defn, "MissionDirectives", None) or []:
+            log(f"[Trainer]   {str(entry)[:250]}")
 
 
 def quest_station(mission):
