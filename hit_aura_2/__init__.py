@@ -164,6 +164,11 @@ def tick(pc, _args, _ret, _func) -> None:
         zero = unrealsdk.make_struct("Vector", X=0, Y=0, Z=0)
         with prevent_hooking_direct_calls():
             for pawn in targets:
+                # An earlier hit this pulse may have killed/destroyed it (explosions, chain kills):
+                # TakeDamage on a destroyed pawn is a native call on a dead actor. Suspected cause
+                # of a no-dump crash while shooting with the aura on (2026-12-14), unconfirmed.
+                if pawn.bDeleteMe or pawn.GetHealth() <= 0:
+                    continue
                 log_once(f"hitting a {pawn.Class.Name}")  # last such line before a crash names the culprit
                 pawn.TakeDamage(damage, pc, pawn.Location, zero, source, unrealsdk.make_struct("TraceHitInfo"), gun)
                 if not pawn.bDeleteMe and pawn.GetHealth() > 0:  # this hit may have killed it

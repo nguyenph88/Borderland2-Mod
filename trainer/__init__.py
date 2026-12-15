@@ -405,6 +405,148 @@ def tp_level_transition(_) -> None:
     teleport_next("LevelTravelStation")
 
 
+# --- Quest teleport ----------------------------------------------------------
+# The selected quest is MissionTracker.ActiveMission. Where its step is done: target_map. Getting
+# there: ServerTeleportPlayerToStation(<station definition>) loads that map (PyrexBLJ's Roguelands
+# mod does the same). The marker: what the HUD draws (GRI.ActiveWaypoints).
+quest_marker_index = -1
+
+
+def active_mission():
+    return get_pc().WorldInfo.GRI.MissionTracker.ActiveMission
+
+
+def ready_to_turn_in(mission) -> bool:
+    # GetMissionStatus returns a plain int (3 for a quest ready to hand in, seen 2026-12-14).
+    try:
+        status = get_pc().WorldInfo.GRI.MissionTracker.GetMissionStatus(mission)
+        ms = unrealsdk.find_enum("EMissionStatus")
+        return status in (ms.MS_RequiredObjectivesComplete, ms.MS_ReadyToTurnIn)
+    except Exception as ex:
+        unrealsdk.logging.warning(f"[Trainer] quest status unknown: {ex!r}")
+        return False
+
+
+def mission_status(mission):
+    for status in get_pc().WorldInfo.GRI.MissionTracker.MissionList:
+        if status.MissionDef == mission:
+            return status
+    return None
+
+
+def target_map(mission) -> tuple[str, object]:
+    """(map name, station or None) where the selected quest's current step is done.
+
+    From ZooLSmith/helios-tracker's in-game notes: MissionDefinition.TravelStation is where a
+    quest is GIVEN, not done (that sent us to the wrong maps). Where a step is done:
+    ObjectiveSet/Objective .StationOverride (mostly None), else pc.GetLevelForMission(mission).
+    A quest ready to hand in goes to TurnInStation (None = back at its own TravelStation).
+    """
+    if ready_to_turn_in(mission):
+        station = mission.TurnInStation or mission.TravelStation
+        return str(station.StationLevelName), station
+    status = mission_status(mission)
+    step = status.ActiveObjectiveSet if status is not None else None
+    if step is not None:
+        for override in [step.StationOverride] + [o.StationOverride for o in step.ObjectiveDefinitions if o is not None]:
+            if override is not None:
+                return str(override.StationLevelName), override
+    return str(get_pc().GetLevelForMission(mission)), None
+
+
+def station_in(map_name: str):
+    """A station to arrive at in that map, discovered or not: a fast travel station, else an exit
+    that sits in the map (you land at it). Every map's definitions are loaded (helios-tracker:
+    75 stations, 178 exits found by find_all)."""
+    for cls in ("FastTravelStationDefinition", "LevelTravelStationDefinition"):
+        for d in unrealsdk.find_all(cls):
+            if str(d.StationLevelName).lower() == map_name.lower() and not str(d.Name).startswith("Default__"):
+                return d
+    return None
+
+
+def hud_markers() -> list[tuple[str, object]]:
+    """What the HUD draws right now: GRI.ActiveWaypoints, a fixed array of {WaypointLocation,
+    WaypointActor, WaypointObjective, bCanTransition}; unused slots are zeros (seen 2026-12-14)."""
+    points = []
+    for wp in get_pc().WorldInfo.GRI.ActiveWaypoints:
+        actor, loc = wp.WaypointActor, wp.WaypointLocation
+        if actor is not None:
+            loc = actor.Location
+        elif loc.X == loc.Y == loc.Z == 0:
+            continue
+        points.append((str(actor.Name) if actor is not None else "marker", loc))
+    return points
+
+
+def jump_to_hud_marker() -> bool:
+    global quest_marker_index
+    markers = hud_markers()
+    if not markers:
+        return False
+    quest_marker_index = (quest_marker_index + 1) % len(markers)
+    label, loc = markers[quest_marker_index]
+    pc = get_pc()
+    # Land beside it, not inside the NPC/object. ponytail: fixed offset, can clip a wall.
+    pc.NoFailSetPawnLocation(pc.Pawn, unrealsdk.make_struct("Vector", X=loc.X + 120, Y=loc.Y, Z=loc.Z + 100))
+    unrealsdk.logging.info(f"[Trainer] quest marker {quest_marker_index + 1}/{len(markers)}: "
+                           f"{label} at {loc.X:.0f},{loc.Y:.0f},{loc.Z:.0f}")
+    hud(f"Quest marker {quest_marker_index + 1}/{len(markers)}")
+    return True
+
+
+@ButtonOption("Teleport: Quest", description="Go to the selected quest's marker. If its step is in "
+              "another map, travel there first (even one you haven't found), then to the marker. "
+              "Press again for the next marker.")
+def tp_quest(_) -> None:
+    mission = active_mission()
+    if mission is None:
+        hud("No quest selected")
+        return
+    pc = get_pc()
+    here = str(pc.WorldInfo.GetMapName(True))
+    map_name, station = target_map(mission)
+    unrealsdk.logging.info(f"[Trainer] quest {mission.Name}: step in {map_name!r}, you're in {here!r}")
+    if not map_name or map_name.lower() == here.lower():
+        if not jump_to_hud_marker():
+            hud("No quest marker showing")
+        return
+    station = station or station_in(map_name)
+    if station is None:
+        hud(f"No station found in {map_name}")
+        return
+    unrealsdk.logging.info(f"[Trainer] quest travel -> {station.Name} ({station.StationLevelName})")
+    arrival.update(start=here, ticks=0)
+    pc.ServerTeleportPlayerToStation(station)
+
+
+# After a quest trip, jump on to the HUD marker once the new map shows it.
+# ponytail: polls every ~0.5 s for ~10 s after the map changes, then gives up.
+arrival: dict = {}
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def quest_arrival_tick(pc, _args, _ret, _func) -> None:
+    global quest_marker_index
+    if not arrival or pc.Pawn is None or str(pc.WorldInfo.GetMapName(True)) == arrival["start"]:
+        return
+    arrival["ticks"] += 1
+    if arrival["ticks"] % 30:
+        return
+    quest_marker_index = -1
+    if jump_to_hud_marker():
+        arrival.clear()
+    elif arrival["ticks"] >= 600:
+        arrival.clear()
+        hud("No quest marker showing")
+        unrealsdk.logging.info("[Trainer] no HUD marker after arriving")
+
+
+@keybind("Teleport: Quest", "NumPadFive")
+def quest_key() -> None:
+    tp_quest.on_press(tp_quest)
+
+
 # --- Damage multiplier -------------------------------------------------------
 # pyunrealsdk doesn't reliably let a hook rewrite TakeDamage's args, so instead of changing the
 # incoming number we measure the health the hit removed and remove extra to match the multiplier.
@@ -728,8 +870,8 @@ build_mod(
         GroupedOption("Ghost", [toggle_ghost, ghost_speed]),
         GroupedOption("Actions", [
             kill_all, level_up, add_op_level, revive_self, reset_shops, suicide,
-            tp_fast_travel, tp_level_transition,
+            tp_fast_travel, tp_level_transition, tp_quest,
         ]),
     ],
-    keybinds=[ghost_key, speed_up, speed_down],
+    keybinds=[ghost_key, speed_up, speed_down, quest_key],
 )
