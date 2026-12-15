@@ -67,7 +67,11 @@ def enemies_in_range(me) -> list:
     reach = radius.value * 100  # ~1 unit = 1 cm, as in Treasure Radar
     return [
         pawn for pawn in world_pawns()
-        if pawn != me and not pawn.bDeleteMe and hasattr(pawn, "GetHealth") and pawn.GetHealth() > 0
+        # Only AI characters: it was also hitting vehicles and their turret seats
+        # (WillowVehicle_WheeledVehicle, WillowWeaponPawn; 2026-12-15), which have no
+        # StatusEffectComp and were near two crashes.
+        if pawn.Class.Name == "WillowAIPawn"
+        and pawn != me and not pawn.bDeleteMe and hasattr(pawn, "GetHealth") and pawn.GetHealth() > 0
         # Scripted actors (boss intros, cutscene puppets) froze/crashed the game when hit: only hit
         # pawns the game itself lets be damaged, that are visible and driven by an AI.
         and pawn.bCanBeDamaged and not pawn.bHidden and pawn.Controller is not None
