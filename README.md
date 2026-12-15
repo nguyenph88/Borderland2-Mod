@@ -98,7 +98,7 @@ Money, XP, levels and items gained while cheating are saved permanently, so back
 | Passive Enemies | Off / Neutral (ignore you until attacked) / Friendly |
 | Run Speed / Jump Height | Movement and jump multipliers: 100% = normal. Run Speed goes up to 500% (x5) and **Numpad +/-** change it by 100; Jump Height goes up to 300% (x3) |
 | Ghost | Toggle fly/noclip mode (button or Numpad 2), plus flying speed |
-| Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit, go to the selected quest (Numpad 5): its marker or turn-in NPC, travelling to its map first if needed |
+| Actions | Kill all enemies, level up, unlock next OP level, revive self, restock shops, suicide, teleport to next fast travel station / map exit, go to the selected quest (Numpad 5): the marker the HUD shows, travelling first (even to an undiscovered map) when the current step or turn-in is in another map |
 
 Rewritten from [Apple's Borderlands Cheats](https://github.com/apple1417/willow2-sdk-mods) by apple1417.
 
