@@ -32,6 +32,20 @@ from unrealsdk.unreal import WeakPointer
 __version__ = "1.0"
 __author__ = "Peter Nguyen"
 
+# On a native crash (no Python error, no .dmp), write every thread's Python stack to
+# sdk_mods\crash_trace.log, naming the mod and line that was running (2026-12-15: two silent
+# crashes during kill bursts with Hit Aura 2 on). Kept on `sys` so `rlm` doesn't reopen it.
+if not hasattr(sys, "_trainer_crash_log"):
+    import faulthandler
+    import os
+    import time as _time
+
+    sys._trainer_crash_log = open(  # noqa: SIM115 - must stay open for the whole session
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "crash_trace.log"), "a", encoding="utf-8")
+    sys._trainer_crash_log.write(f"\n=== session {_time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    sys._trainer_crash_log.flush()
+    faulthandler.enable(sys._trainer_crash_log, all_threads=True)
+
 OFF = "Off"
 
 
