@@ -30,7 +30,9 @@ Personal quality-of-life mods for Borderlands 2, written in Python for the commu
 > key work in game (2026-12-09); its height hint, weapon-chest option and drop/vault markers are
 > not confirmed yet.
 >
-> Debug output from every mod goes to `<game>\Binaries\Win32\Plugins\unrealsdk.log`.
+> Debug output from every mod goes to `<game>\Binaries\Win32\Plugins\unrealsdk.log`. If the game
+> crashes with no Python error (and no `.dmp`), the Trainer's crash handler has written every mod's
+> Python stack at that moment to `<game>\sdk_mods\crash_trace.log` (needs a game restart to start).
 
 ### Auto Pickup (`auto_pickup/`)
 
@@ -134,7 +136,9 @@ shot). Confirmed in game:
 Safety (untested): hitting scripted actors during boss intros and cutscenes froze or crashed the
 game. Now the aura pauses during cutscenes and while you have no body (loading), then waits
 **Resume Delay** (0–5000 ms, default 1500) before hitting again. It skips pawns that can't be
-damaged, are hidden, or have no AI controller. **F5** dumps every in-range target's state to the
+damaged, are hidden, or have no AI controller, and hits only plain AI characters (`WillowAIPawn`:
+no vehicles or turret seats), skipping any already killed earlier in the same pulse. Two silent
+crashes during kill bursts (2026-12-14/15) are not yet explained. **F5** dumps every in-range target's state to the
 log, a temporary aid for finding how the game marks mobs that haven't appeared yet.
 
 ### Auto Sell (`auto_sell/`)
