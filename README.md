@@ -33,6 +33,8 @@ Personal quality-of-life mods for Borderlands 2, written in Python for the commu
 > Debug output from every mod goes to `<game>\Binaries\Win32\Plugins\unrealsdk.log`. If the game
 > crashes with no Python error (and no `.dmp`), the Trainer's crash handler has written every mod's
 > Python stack at that moment to `<game>\sdk_mods\crash_trace.log` (needs a game restart to start).
+> A **freeze** (Windows says "stopped interacting") writes there too, once the game has made no
+> tick for 8 s. A dump right after a long loading screen is a false alarm.
 
 ### Auto Pickup (`auto_pickup/`)
 
@@ -137,8 +139,13 @@ Safety (untested): hitting scripted actors during boss intros and cutscenes froz
 game. Now the aura pauses during cutscenes and while you have no body (loading), then waits
 **Resume Delay** (0–5000 ms, default 1500) before hitting again. It skips pawns that can't be
 damaged, are hidden, or have no AI controller, and hits only plain AI characters (`WillowAIPawn`:
-no vehicles or turret seats), skipping any already killed earlier in the same pulse. Two silent
-crashes during kill bursts (2026-12-14/15) are not yet explained. **F5** dumps every in-range target's state to the
+no vehicles or turret seats), skipping any already killed earlier in the same pulse.
+
+The "crashes" during kill bursts (2026-12-14/15) were freezes inside the aura's `TakeDamage` on
+the exploding Loader (`CharClass_LoaderEXP`). The aura now skips every class in `SKIP_CLASSES`
+(only that one so far), and the freezes stopped (confirmed in game). Each hit writes a file-only
+`[HitAura2] hit <pawn> <CharClass>` line to `unrealsdk.log`: after a new freeze, the last one
+names the enemy to add. **F5** dumps every in-range target's state to the
 log, a temporary aid for finding how the game marks mobs that haven't appeared yet.
 
 ### Auto Sell (`auto_sell/`)

@@ -52,6 +52,13 @@ def tuple_of(v) -> tuple[float, float, float]:
     return (v.X, v.Y, v.Z)
 
 
+# Enemies the aura must not hit. 2026-12-15: the game froze inside our TakeDamage right after
+# hitting a CharClass_LoaderEXP (the Loader that explodes on death), gun without an element;
+# skipping it stopped the freezes (confirmed in game). Shoot these yourself. To add one: after a
+# freeze, the last "[HitAura2] hit ..." line in unrealsdk.log names its CharClass.
+SKIP_CLASSES = ("CharClass_LoaderEXP",)
+
+
 def world_pawns():
     # The level's own linked list of spawned pawns. NOT find_all: that also returns archetype
     # templates that live in no level, and calling native functions on those crashed the game.
@@ -75,6 +82,7 @@ def enemies_in_range(me) -> list:
         # Scripted actors (boss intros, cutscene puppets) froze/crashed the game when hit: only hit
         # pawns the game itself lets be damaged, that are visible and driven by an AI.
         and pawn.bCanBeDamaged and not pawn.bHidden and pawn.Controller is not None
+        and not any(name in str(getattr(pawn, "AIClass", "")) for name in SKIP_CLASSES)
         and math.dist(here, tuple_of(pawn.Location)) < reach and not friendly(pawn, me)
     ]
 
@@ -164,6 +172,8 @@ def tick(pc, _args, _ret, _func) -> None:
         if not targets:
             return
         effect = gun_effect(gun)
+        bal = getattr(gun.DefinitionData, "BalanceDefinition", None)
+        log_once(f"pulse damage {damage}, gun {bal.Name if bal else gun.Name}, effect {effect.Name if effect else None}")
         source = unrealsdk.find_class("WillowDmgSource_Bullet")
         zero = unrealsdk.make_struct("Vector", X=0, Y=0, Z=0)
         with prevent_hooking_direct_calls():
@@ -173,11 +183,13 @@ def tick(pc, _args, _ret, _func) -> None:
                 # of a no-dump crash while shooting with the aura on (2026-12-14), unconfirmed.
                 if pawn.bDeleteMe or pawn.GetHealth() <= 0:
                     continue
-                log_once(f"hitting a {pawn.Class.Name}")  # last such line before a crash names the culprit
+                log_once(f"hitting a {pawn.Class.Name}")
+                # File-only breadcrumb: if the game freezes in this TakeDamage, the last one names
+                # the enemy to add to SKIP_CLASSES (how LoaderEXP was found, 2026-12-15).
+                unrealsdk.logging.misc(f"[HitAura2] hit {pawn.Name} {getattr(pawn, 'AIClass', None)}")
                 pawn.TakeDamage(damage, pc, pawn.Location, zero, source, unrealsdk.make_struct("TraceHitInfo"), gun)
                 if not pawn.bDeleteMe and pawn.GetHealth() > 0:  # this hit may have killed it
                     apply_effect(pc, pawn, effect, gun)
-        log_once(f"pulse damage {damage}")  # once per gun/damage value
     except Exception as ex:
         unrealsdk.logging.warning(f"[HitAura2] pulse failed, pausing: {ex!r}")
         set_active(False)

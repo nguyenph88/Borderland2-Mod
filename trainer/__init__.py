@@ -9,6 +9,7 @@ Derived from GPL-3.0 code, so this folder is licensed GPL-3.0 (see LICENSE here)
 unlike the rest of the repo.
 """
 
+import faulthandler
 import math
 import sys
 
@@ -36,7 +37,6 @@ __author__ = "Peter Nguyen"
 # sdk_mods\crash_trace.log, naming the mod and line that was running (2026-12-15: two silent
 # crashes during kill bursts with Hit Aura 2 on). Kept on `sys` so `rlm` doesn't reopen it.
 if not hasattr(sys, "_trainer_crash_log"):
-    import faulthandler
     import os
     import time as _time
 
@@ -45,6 +45,18 @@ if not hasattr(sys, "_trainer_crash_log"):
     sys._trainer_crash_log.write(f"\n=== session {_time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
     sys._trainer_crash_log.flush()
     faulthandler.enable(sys._trainer_crash_log, all_threads=True)
+
+# A freeze isn't a crash (2026-12-15: Windows logged AppHangB1, crash_trace.log stayed empty).
+# Re-arm a timer every game tick; if ticks stop for HANG_SECONDS, faulthandler writes every
+# thread's Python stack to the same file. A stack with no mod frames = stuck in the engine itself.
+# ponytail: long loading screens also stop ticks and write a harmless dump; ignore those.
+HANG_SECONDS = 8
+
+
+@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
+def hang_watchdog(_pc, _args, _ret, _func) -> None:
+    faulthandler.dump_traceback_later(HANG_SECONDS, file=sys._trainer_crash_log)
+
 
 OFF = "Off"
 
@@ -859,6 +871,7 @@ def on_enable() -> None:
 
 
 def on_disable() -> None:
+    faulthandler.cancel_dump_traceback_later()
     restore_pools()
     restore_movement()
     restore_guns()
