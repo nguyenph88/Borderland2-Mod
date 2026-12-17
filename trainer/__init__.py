@@ -46,16 +46,10 @@ if not hasattr(sys, "_trainer_crash_log"):
     sys._trainer_crash_log.flush()
     faulthandler.enable(sys._trainer_crash_log, all_threads=True)
 
-# A freeze isn't a crash (2026-12-15: Windows logged AppHangB1, crash_trace.log stayed empty).
-# Re-arm a timer every game tick; if ticks stop for HANG_SECONDS, faulthandler writes every
-# thread's Python stack to the same file. A stack with no mod frames = stuck in the engine itself.
-# ponytail: long loading screens also stop ticks and write a harmless dump; ignore those.
-HANG_SECONDS = 8
-
-
-@hook("WillowGame.WillowPlayerController:PlayerTick", Type.POST)
-def hang_watchdog(_pc, _args, _ret, _func) -> None:
-    faulthandler.dump_traceback_later(HANG_SECONDS, file=sys._trainer_crash_log)
+# No freeze watchdog (faulthandler.dump_traceback_later): it read the main thread's live Python
+# frames from its own thread and crashed the game itself (2026-12-16: tab out stops PlayerTick,
+# the 8 s dump fired as the game resumed -> access violation in python314.dll mid-dump).
+# For a freeze, use the Windows Application log (AppHangB1) plus each mod's breadcrumb log lines.
 
 
 OFF = "Off"
@@ -492,10 +486,20 @@ def station_in(map_name: str):
 
 
 def hud_markers() -> list[tuple[str, object]]:
-    """What the HUD draws right now: GRI.ActiveWaypoints, a fixed array of {WaypointLocation,
-    WaypointActor, WaypointObjective, bCanTransition}; unused slots are zeros (seen 2026-12-14)."""
+    """Where the selected quest's markers are. First MissionTracker.MissionWaypoints, a per-quest list
+    of {Mission, Waypoints: [MissionObjectiveWaypointComponent]} placed on actors (False Idols'
+    'Defeat Scorch' marker lives only there, on Scorch's den, 2026-12-16). Then GRI.ActiveWaypoints,
+    a fixed array of {WaypointLocation, WaypointActor, ...}; unused slots are zeros (2026-12-14)."""
     points = []
-    for wp in get_pc().WorldInfo.GRI.ActiveWaypoints:
+    gri = get_pc().WorldInfo.GRI
+    mission = gri.MissionTracker.ActiveMission
+    for entry in gri.MissionTracker.MissionWaypoints:
+        if entry.Mission == mission:
+            for comp in entry.Waypoints:
+                owner = comp.Owner if comp is not None else None
+                if owner is not None:
+                    points.append((str(owner.Name), owner.Location))
+    for wp in gri.ActiveWaypoints:
         actor, loc = wp.WaypointActor, wp.WaypointLocation
         if actor is not None:
             loc = actor.Location
@@ -871,7 +875,6 @@ def on_enable() -> None:
 
 
 def on_disable() -> None:
-    faulthandler.cancel_dump_traceback_later()
     restore_pools()
     restore_movement()
     restore_guns()

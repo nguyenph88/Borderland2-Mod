@@ -33,8 +33,9 @@ Personal quality-of-life mods for Borderlands 2, written in Python for the commu
 > Debug output from every mod goes to `<game>\Binaries\Win32\Plugins\unrealsdk.log`. If the game
 > crashes with no Python error (and no `.dmp`), the Trainer's crash handler has written every mod's
 > Python stack at that moment to `<game>\sdk_mods\crash_trace.log` (needs a game restart to start).
-> A **freeze** (Windows says "stopped interacting") writes there too, once the game has made no
-> tick for 8 s. A dump right after a long loading screen is a false alarm.
+> A **freeze** (Windows says "stopped interacting") does not write there: the old 8 s freeze
+> watchdog was removed (2026-12-16) because its own stack dump crashed the game when you tabbed
+> back in. Find freezes through the Windows Application log and each mod's breadcrumb lines.
 
 ### Auto Pickup (`auto_pickup/`)
 
